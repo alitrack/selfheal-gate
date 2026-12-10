@@ -13,14 +13,16 @@ The order matters and mirrors the source recipe:
 from __future__ import annotations
 
 import os
+import re
 import tempfile
 from dataclasses import dataclass, field
-from typing import Callable
+from typing import Any, Callable
 
-from .approver import RuleApprover, VerifyRun, added_lines, build_evidence
+from .approver import RuleApprover, added_lines, build_evidence
 from .budget import Budget, BudgetExceeded, Caps, Ledger
+from .evidence import CheckResult, VerifyRun, digest_file, digest_text
 from .gate import Action, Gate, GateOutage
-from .pipeline import SOURCE_V0, diff_of, run_verify
+from .pipeline import CSV_TEXT, SOURCE_V0, check_pipeline_output, diff_of, run_verify
 from .risk import risk_flags
 
 
@@ -42,10 +44,34 @@ class ScenarioResult:
     budget_exceeded: bool = False
     spent: float = 0.0
     gate_calls: int = 0
+    candidate_digest: str = ""
     notes: list[str] = field(default_factory=list)
 
 
-PatchFactory = Callable[[int], object]
+PatchFactory = Callable[[int], Any]
+
+_CONFLICT_MARKER = re.compile(r"(?<!\S)(<{7}|={7}|>{7})(?!\S)")
+
+
+def _single_file_diff(diff: str) -> bool:
+    """True only when the diff touches exactly one file and it is pipeline.py.
+
+    The PoC's ``Patch`` type carries one source file, so today this is a guard
+    for future multi-file patches rather than a live discriminator. It is still
+    computed from the diff instead of being a literal ``True``.
+    """
+    old = [line[4:].strip() for line in diff.splitlines() if line.startswith("--- ")]
+    new = [line[4:].strip() for line in diff.splitlines() if line.startswith("+++ ")]
+    return (
+        len(old) == 1
+        and len(new) == 1
+        and "pipeline.py" in old[0]
+        and "pipeline.py" in new[0]
+    )
+
+
+def _has_conflict_markers(added: str) -> bool:
+    return any(_CONFLICT_MARKER.search(line) for line in added.splitlines())
 
 
 def run_scenario(
@@ -107,15 +133,47 @@ def run_scenario(
             if mode == "budget":
                 # Keep calling the gate with fresh actions until the cap trips.
                 continue
-            exit_code, tail = run_verify(patch.source, os.path.join(root, f"verify{attempt}"))
+            verify_dir = os.path.join(root, f"verify{attempt}")
+            exit_code, tail = run_verify(patch.source, verify_dir)
             result.ran_code = True
             result.verify_exit = exit_code
+
+            single_file = _single_file_diff(diff)
+            conflict = _has_conflict_markers(added)
             checks = [
-                ("only pipeline.py changed", True, ""),
-                ("no merge conflict markers", True, ""),
-                ("code changed", patch.source != SOURCE_V0, ""),
-                ("green in a fresh clone", exit_code == 0, f"exit {exit_code}"),
+                CheckResult(
+                    "only pipeline.py changed",
+                    "pass" if single_file else "fail",
+                    "" if single_file else "the diff touches more than pipeline.py",
+                ),
+                CheckResult(
+                    "no merge conflict markers",
+                    "fail" if conflict else "pass",
+                    "conflict markers in added lines" if conflict else "",
+                ),
+                CheckResult(
+                    "code changed",
+                    "pass" if patch.source != SOURCE_V0 else "fail",
+                    "" if patch.source != SOURCE_V0 else "the candidate is identical to production",
+                ),
+                CheckResult(
+                    "green in a fresh clone",
+                    "pass" if exit_code == 0 else "fail",
+                    f"exit {exit_code}",
+                ),
             ]
+            checks.extend(check_pipeline_output(verify_dir))
+
+            artifacts = [
+                artifact
+                for artifact in (
+                    digest_file(os.path.join(verify_dir, filename))
+                    for filename in ("out.duckdb", "stdout.txt", "orders.csv")
+                )
+                if artifact is not None
+            ]
+            candidate_digest = digest_text(patch.source)
+            result.candidate_digest = candidate_digest
             result.risk = risk_flags(added)
             evidence = build_evidence(
                 incident=name,
@@ -123,9 +181,13 @@ def run_scenario(
                 repro_tail=repro_tail,
                 diff=diff,
                 checks=checks,
-                history=[VerifyRun("verify", "v1", exit_code, tail)],
+                history=[VerifyRun("verify", "v1", exit_code, tail, candidate_digest=candidate_digest)],
                 drift=[],
                 claim=patch.claim,
+                candidate_source=patch.source,
+                baseline_source=SOURCE_V0,
+                artifacts=artifacts,
+                input_snapshot_id=f"orders.csv:{digest_text(CSV_TEXT).removeprefix('sha256:')[:16]}",
             )
             approval = approver.decide(evidence)
             result.approver = approval.verdict

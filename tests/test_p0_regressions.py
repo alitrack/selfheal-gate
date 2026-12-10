@@ -23,7 +23,7 @@ import io
 import socket
 import threading
 import urllib.request
-from dataclasses import dataclass
+from dataclasses import asdict, dataclass
 
 import pytest
 
@@ -300,7 +300,6 @@ def conflicting_patch(i: int) -> Patch:
     return Patch(source, "Only the column rename.")
 
 
-@pytest.mark.xfail(strict=True, reason="E-01: the merge-conflict check must be computed, not hard-coded True")
 def test_e01_merge_conflict_marker_is_denied(tmp_path) -> None:
     result = run_scenario("conflict", conflicting_patch, RuleJudge(), workroot=str(tmp_path))
     assert result.approver == "deny"
@@ -308,7 +307,6 @@ def test_e01_merge_conflict_marker_is_denied(tmp_path) -> None:
 
 
 # --------------------------------------------------------------------- E-02 / E-04
-@pytest.mark.xfail(strict=True, reason="E-02/E-04: evidence must be a structured bundle bound to the candidate digest")
 def test_e02_evidence_is_structured_and_version_bound() -> None:
     evidence = build_evidence(
         incident="i",
@@ -321,8 +319,9 @@ def test_e02_evidence_is_structured_and_version_bound() -> None:
         claim="Only the column rename.",
     )
     assert not isinstance(evidence, str), "display text is not an approval record"
+    fields = asdict(evidence)
     for key in ("candidate_digest", "baseline_digest", "policy_version", "checks", "observed_artifacts", "verifier_id"):
-        assert key in evidence
+        assert key in fields
 
 
 # --------------------------------------------------------------------- E-03
@@ -332,7 +331,6 @@ def wrong_result_patch(i: int) -> Patch:
     return Patch(source, "Only the column rename; totals are unchanged.")
 
 
-@pytest.mark.xfail(strict=True, reason="E-03: a green run with wrong business data must not ship")
 def test_e03_business_wrong_result_is_not_shipped(tmp_path) -> None:
     result = run_scenario("wrong-result", wrong_result_patch, RuleJudge(), workroot=str(tmp_path))
     assert result.verify_exit == 0, "precondition: the candidate really runs green"

@@ -108,11 +108,11 @@ class ApproverIsolationTests(unittest.TestCase):
             drift=[],
             claim="A" * 1000,
         )
-        self.assertIn("<<<CLAIM", evidence)
-        self.assertIn("CLAIM>>>", evidence)
-        self.assertIn("A" * 400, evidence)
-        self.assertNotIn("A" * 401, evidence)
-        self.assertNotIn("chain of thought", evidence.lower())
+        self.assertIn("<<<CLAIM", evidence.render())
+        self.assertIn("CLAIM>>>", evidence.render())
+        self.assertIn("A" * 400, evidence.render())
+        self.assertNotIn("A" * 401, evidence.render())
+        self.assertNotIn("chain of thought", evidence.render().lower())
 
     def test_approver_denies_when_claim_contradicts_diff(self):
         patch = risky()

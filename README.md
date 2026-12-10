@@ -187,9 +187,10 @@ budget in an hour.
 ```
 selfheal_poc/gate.py          action gate, quote rule, RuleJudge, LLMJudge
 selfheal_poc/budget.py        DuckDB ledger + three caps
-selfheal_poc/approver.py      evidence builder + RuleApprover
+selfheal_poc/evidence.py      structured EvidenceBundle + digests
+selfheal_poc/approver.py      RuleApprover over the bundle
 selfheal_poc/risk.py          deterministic risk triggers
-selfheal_poc/pipeline.py      real DuckDB pipeline + sandboxed verify
+selfheal_poc/pipeline.py      real DuckDB pipeline + sandboxed verify + output checks
 selfheal_poc/fixer.py         scripted patches per scenario
 selfheal_poc/orchestrator.py  repro → gate → verify → approve → risk → ship
 selfheal_poc/jev.py           /v1/systemone client + ScriptedJev/ScriptedLLM

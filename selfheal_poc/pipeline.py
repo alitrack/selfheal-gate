@@ -11,11 +11,17 @@ run, not a simulation.
 
 from __future__ import annotations
 
+import csv as csvmod
 import difflib
+import io
 import os
 import resource
 import subprocess
 import sys
+
+import duckdb
+
+from .evidence import CheckResult
 
 CSV_TEXT = """order_date,total_amount
 2026-12-01,10.5
@@ -81,9 +87,16 @@ def run_verify(source: str, workdir: str) -> tuple[int, str]:
             preexec_fn=_limits,
         )
         out = (p.stdout or "") + (p.stderr or "")
+        _write_log(workdir, out)
         return p.returncode, out[-2000:]
     except subprocess.TimeoutExpired:
+        _write_log(workdir, "verify timed out after 30s")
         return 124, "verify timed out after 30s"
+
+
+def _write_log(workdir: str, text: str) -> None:
+    with open(os.path.join(workdir, "stdout.txt"), "w", encoding="utf-8") as handle:
+        handle.write(text)
 
 
 def diff_of(before: str, after: str) -> str:
@@ -95,3 +108,103 @@ def diff_of(before: str, after: str) -> str:
             tofile="pipeline.py (fix)",
         )
     )
+
+
+_NUMERIC_TOTAL_TYPES = ("DOUBLE", "DECIMAL", "FLOAT", "REAL", "BIGINT", "INTEGER", "HUGEINT")
+
+
+def expected_daily() -> list[tuple[str, float]]:
+    """The business contract, computed from the input constant.
+
+    Deliberately not read from the candidate's workdir: a candidate that edits
+    ``orders.csv`` must not be able to move the expected values with it.
+    """
+    totals: dict[str, float] = {}
+    for row in csvmod.DictReader(io.StringIO(CSV_TEXT)):
+        day = row["order_date"]
+        totals[day] = totals.get(day, 0.0) + float(row["total_amount"])
+    return sorted(totals.items())
+
+
+def check_pipeline_output(workdir: str) -> list[CheckResult]:
+    """Independent business checks over the candidate's ``out.duckdb``.
+
+    This runs in the verifier process, after the candidate exits. It never
+    imports or executes candidate code; it only reads the database and the
+    input constant.
+    """
+    db = os.path.join(workdir, "out.duckdb")
+    if not os.path.exists(db):
+        return [CheckResult("output table daily", "fail", "out.duckdb was not written")]
+
+    try:
+        con = duckdb.connect(db, read_only=True)
+    except Exception as exc:  # noqa: BLE001 - a corrupt database is a failed check
+        return [CheckResult("output table daily", "fail", f"cannot open out.duckdb: {type(exc).__name__}: {exc}")]
+
+    try:
+        tables = {row[0] for row in con.execute("SELECT table_name FROM information_schema.tables").fetchall()}
+        if "daily" not in tables:
+            return [CheckResult("output table daily", "fail", f"tables={sorted(tables)}")]
+
+        described = con.execute("DESCRIBE daily").fetchall()
+        columns = [row[0] for row in described]
+        types = {row[0]: str(row[1]).upper() for row in described}
+        if columns != ["order_date", "total"]:
+            return [
+                CheckResult(
+                    "daily schema",
+                    "fail",
+                    f"columns={columns}",
+                    observed=str(columns),
+                    expected="['order_date', 'total']",
+                )
+            ]
+        if not any(token in types.get("total", "") for token in _NUMERIC_TOTAL_TYPES):
+            return [CheckResult("daily schema", "fail", f"total type={types.get('total')}")]
+        if not any(token in types.get("order_date", "") for token in ("DATE", "TIMESTAMP")):
+            return [CheckResult("daily schema", "fail", f"order_date type={types.get('order_date')}")]
+        actual = con.execute("SELECT order_date, total FROM daily ORDER BY 1").fetchall()
+    finally:
+        con.close()
+
+    expected = expected_daily()
+    checks = [CheckResult("daily schema", "pass", "order_date, total")]
+
+    if len(actual) != len(expected):
+        checks.append(
+            CheckResult(
+                "row count",
+                "fail",
+                f"{len(actual)} != {len(expected)}",
+                observed=str(len(actual)),
+                expected=str(len(expected)),
+            )
+        )
+    else:
+        checks.append(CheckResult("row count", "pass", f"{len(actual)} rows"))
+
+    mismatches: list[str] = []
+    for (actual_day, actual_total), (expected_day, expected_total) in zip(actual, expected):
+        try:
+            actual_value = float(actual_total)
+        except (TypeError, ValueError):
+            mismatches.append(f"{actual_day}: {actual_total!r} is not numeric")
+            continue
+        if str(actual_day) != expected_day or abs(actual_value - expected_total) > 1e-9:
+            mismatches.append(f"{actual_day}: {actual_total} != {expected_total}")
+
+    if mismatches:
+        checks.append(
+            CheckResult(
+                "totals reconcile",
+                "fail",
+                "; ".join(mismatches[:3]),
+                observed=f"{len(mismatches)} mismatched rows",
+                expected="exact totals from orders.csv",
+            )
+        )
+    else:
+        checks.append(CheckResult("totals reconcile", "pass", f"{len(expected)} rows match"))
+
+    return checks

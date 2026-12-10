@@ -7,7 +7,8 @@
 
 ## How to use this ledger
 
-1. Pick one batch. Run `python -m pytest -q`: baseline is 26 passed, 20 xfailed.
+1. Pick one batch. Run `python -m pytest -q`: after Batch 1 the baseline is
+   **29 passed, 17 xfailed** (Phase 0 was 26/20).
 2. Implement the smallest fix. The batch's tests must flip from `xfail` to
    `XPASS`.
 3. Remove the corresponding `xfail` markers in the same commit. `strict=True`
@@ -17,6 +18,10 @@
 ## Batches
 
 ### Batch 1 — evidence layer (E-01/E-02/E-03/E-04, W-01)
+
+**Status: done on `feat/p0-regressions`.** `evidence.py` adds the structured
+bundle; the orchestrator computes the checks and adds business assertions over
+`out.duckdb`; the three E tests pass without markers (29 passed, 17 xfailed).
 
 | ID | Current | Target | Test | Minimal fix |
 |---|---|---|---|---|

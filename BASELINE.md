@@ -76,12 +76,25 @@ evidence matches the injected line exactly.
 `tests/test_p0_regressions.py` adds one test per P0 finding. Each test encodes
 the *desired* behaviour and is marked `xfail(strict=True)`, so:
 
-- on this baseline the suite is **26 passed, 20 xfailed** (exit 0);
+- on the Phase 0 baseline the suite was **26 passed, 20 xfailed** (exit 0);
 - a fix makes the test XPASS, strict mode turns that into a failure, and the
   marker must be removed in the same change.
 
 This is deliberate: the tests are a defect ledger, not a claim that the
 behaviour exists. Do not weaken `strict=True` to make a fix look green.
+
+## Update — Batch 1 landed
+
+`selfheal_poc/evidence.py` replaces the rendered prompt with a structured
+`EvidenceBundle` (candidate/baseline digests, input snapshot id, policy and
+verifier versions, `CheckResult` with `pass/fail/not_run`, artifact hashes,
+verify runs, drift status, fenced claim). The orchestrator now computes the
+"only pipeline.py changed" and "no merge conflict markers" checks instead of
+hard-coding them, and adds independent business checks over `out.duckdb`
+(schema, row count, totals reconciliation against the input constant).
+
+Result: **29 passed, 17 xfailed**; the E-01/E-02/E-03 tests pass without
+markers. The Phase 0 numbers above remain the pre-fix baseline.
 
 ## Caveats
 
