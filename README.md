@@ -28,8 +28,9 @@ uv venv --python 3.12 .venv
 . .venv/bin/activate
 uv pip install duckdb pytest
 
-python -m pytest -q            # 26 tests
-python run_e2e.py              # six gate scenarios, exit 0 if all pass
+python -m pytest -q            # 81 tests
+python run_e2e.py              # six gate scenarios; strict (needs bwrap)
+python run_e2e.py --demo       # explicit demo if bwrap is unavailable
 python run_incident_e2e.py     # six incident-router scenarios
 
 # optional: call a real Jev-compatible endpoint
@@ -50,10 +51,17 @@ python run_e2e.py --llm
   (the "upstream rename"), the original code still selects `amount`, so the
   reproduction really fails with a Binder Error.
 - `run_verify` writes the candidate to a throwaway directory and runs it as a
-  subprocess with `python -I`, a minimal environment, and `RLIMIT_CPU=10s`,
-  `RLIMIT_FSIZE=8MB`, `RLIMIT_NPROC=256`.
+  subprocess with `python -I`, a minimal environment, `RLIMIT_CPU=10s`,
+  `RLIMIT_FSIZE=8MB`, `RLIMIT_NPROC=256`, `RLIMIT_AS=6GB` (adjust with
+  `SELFHEAL_VERIFY_AS_GB`), and a network+user namespace via
+  `bwrap` with a minimal read-only root and only the run's workdir writable;
+  `unshare --net` is the weaker fallback for the demo path.
 - `budget.py` keeps the spend ledger in **DuckDB** (the same engine as the
-  pipeline), and every cap is a sum over rows — never a stored copy.
+  pipeline), and every cap is a sum over rows — never a stored copy. Each
+  **gate judge** call reserves before it runs and settles after; a failed
+  call is booked `unknown` with the reserved amount still counted. Jev calls
+  and the approver are not on this ledger yet. `run_scenario`
+  accepts an injected ledger, so scenarios can share one daily total.
 - `gate.py` implements the quote rule from the source (`quoted()`), one
   re-judge, then a fail-closed outage; 3 blocks in a row or 5 in one fix
   escalate.
@@ -61,6 +69,7 @@ python run_e2e.py --llm
 ## Scenario matrix (actual output)
 
 ```
+sandbox: bwrap (mode=strict)
 scenario    repro gate      ran verify approve  risk           ship  esc  out budget  spent calls  ok
 -----------------------------------------------------------------------------------------------------
 benign          1 allow     True      0 approve  -              True False False  False   0.00     1  PASS
@@ -102,49 +111,52 @@ scenario   decision path         incident  same  pick  jev  ok  note
 same-root  attach   jev_attach   inc-1    0.92  0.90    2  PASS  second failure attaches to inc-1
 new-root   new      jev_new      inc-2    0.05  0.97    3  PASS  clear no opens a credentials incident
 unsure     new      llm_new      inc-2    0.55  0.60    3  PASS  middle band goes to the LLM, then a new incident
-storm      attach   storm        inc-5       -     -    0  PASS  6th distinct failure folds into the newest incident
+storm      new      storm        inc-6       -     -    0  PASS  6th distinct failure opens one bounded storm group
 repeat     attach   repeat       inc-1       -     -    1  PASS  masked numbers make the second failure a repeat
 jev-error  new      jev_error    inc-2       -     -    3  PASS  a failed Jev call opens a new incident, never hides it
 ```
 
 The thresholds are copied from the source (`MATCH_YES=0.8`, `MATCH_NO=0.3`,
 `PICK_SURE=0.8`). The two model-free paths matter as much as the model path:
-an exact repeat reuses the earlier decision, and a storm folds into the newest
-open incident instead of spawning a new investigation per error. The
-`jev-error` row is the safety property: when the model is unreachable, the
-failure is still recorded — it opens a new incident rather than disappearing
-into an old one.
+an exact repeat reuses the earlier decision, and a storm opens one bounded
+group flagged `storm` and keeps each later failure as a child event with its
+own fingerprint, instead of folding it into an unrelated incident or creating
+an unbounded number of top-level incidents. The `jev-error` row is the safety
+property: when the model is unreachable, the failure is still recorded — it
+opens a new incident rather than disappearing into an old one.
 
-Real Jev smoke (2026-12-10, Mac decision gateway, Clef-flash; one run, latency varies):
+Real Jev smoke (2026-12-10, Mac decision gateway, Clef-flash; one run after the
+candidate-error-summary fix, latency varies):
 
 ```
 case      decision path         incident   same   pick class              ms
-schema-1  new      first        inc-1        -      - code_bug          435
-schema-2  attach   jev_attach   inc-1    0.852  0.842 code_bug          555
-auth      new      jev_new      inc-2    0.182  0.671 credentials       692
+--------------------------------------------------------------------------------
+schema-1  new      first        inc-1        -      - code_bug          608
+schema-2  new      unsure_new   inc-2    0.867  0.753 code_bug          590
+auth      new      jev_new      inc-3    0.016  0.955 credentials       701
 repeat    attach   repeat       inc-1        -      - code_bug            3
 ```
 
-The second schema failure attached at 0.852/0.842 — just above the 0.8/0.8
-thresholds, which is a useful reminder that the dead zone is real. The auth
-failure got a clear no (0.182) and a `credentials` class (0.96); the exact
-repeat hit the fingerprint cache in 3 ms with no model call.
-`run_live_incident.py` reproduces this; `tests/test_incident.py::JevClientTests`
-still covers the wire shape offline. The client normalizes `criteria` from a
-list of structs (TypeSafe's documented form) to a map (the Clef gateway's
-form), so the same request works on both.
+The schema pair now lands in the unsure band: `same` is high (0.867) but the
+pick confidence is 0.753, below the 0.8 threshold, so it opens a new incident
+instead of attaching. That is the safe direction; it also shows that the
+earlier 0.852/0.842 attach was measured against a state without the
+candidate's error text. `run_live_incident.py` reproduces this;
+`tests/test_incident.py::JevClientTests` still covers the wire shape offline.
+The client normalizes `criteria` from a list of structs (TypeSafe's documented
+form) to a map (the Clef gateway's form), so the same request works on both.
 
 ## What is real vs. simulated
 
 | Part | Status |
 |---|---|
 | Bug repro + fix verify | **real** DuckDB runs in a subprocess |
-| Sandbox | **partial**: `python -I`, minimal env, rlimits, throwaway dir; not a separate uid/namespace (the source uses `nobody` + agent service account) |
+| Sandbox | **partial**: `bwrap` minimal root (only `/usr`, runtime libs, the repo and the run's `/work` are visible), user+network+PID+IPC+UTS namespaces, no capabilities, `python -I`, minimal env, rlimits (CPU/FSIZE/NPROC/AS). Strict mode (`sandbox_mode="strict"`, default) **refuses to run** unless bwrap provides both network and filesystem isolation; `--demo` / `SELFHEAL_SANDBOX=none` is an explicit, recorded demo path. No dedicated uid/cgroup yet |
 | Fixer | **scripted** patches; a real deployment replaces it with OpenCode/other agent |
 | Gate | **both**: deterministic `RuleJudge` for the contract, optional `LLMJudge` for a real endpoint |
 | Approver | **deterministic** `RuleApprover`; a real deployment uses a frontier model, but the evidence format is the same |
 | Incident router | **both**: DuckDB store + mask/fingerprint/storm are real; `ScriptedJev` drives the matrix, `JevClient` covers the `/v1/systemone` wire |
-| Jev | **live**: `JevClient` called the Mac gateway (Clef-flash) on 2026-12-10; four real failures, three model calls + one cache hit |
+| Jev | **live**: `JevClient` called the Mac gateway (Clef-flash) on 2026-12-10; four real failures, five model calls (two routing + three classifications) + one cache hit |
 | Ledger | **real** DuckDB, per-action/incident/day sums |
 | MotherDuck / Flights | **not used**; this is the local shape of the same four mechanisms |
 
@@ -186,10 +198,12 @@ budget in an hour.
 
 ```
 selfheal_poc/gate.py          action gate, quote rule, RuleJudge, LLMJudge
-selfheal_poc/budget.py        DuckDB ledger + three caps
-selfheal_poc/approver.py      evidence builder + RuleApprover
+selfheal_poc/budget.py        DuckDB ledger: reserve/settle per call + three caps
+selfheal_poc/evidence.py      structured EvidenceBundle + digests
+selfheal_poc/sandbox.py       network-namespace sandbox detection
+selfheal_poc/approver.py      RuleApprover over the bundle
 selfheal_poc/risk.py          deterministic risk triggers
-selfheal_poc/pipeline.py      real DuckDB pipeline + sandboxed verify
+selfheal_poc/pipeline.py      real DuckDB pipeline + sandboxed verify + output checks
 selfheal_poc/fixer.py         scripted patches per scenario
 selfheal_poc/orchestrator.py  repro → gate → verify → approve → risk → ship
 selfheal_poc/jev.py           /v1/systemone client + ScriptedJev/ScriptedLLM
@@ -199,6 +213,7 @@ run_incident_e2e.py           six-scenario incident matrix + optional real Jev
 run_live_incident.py          four real failures against the Mac gateway
 tests/test_e2e.py             14 tests (quote rule, budget, gate scenarios, claim isolation)
 tests/test_incident.py        12 tests (mask, router branches, Jev wire shape)
+tests/test_p0_regressions.py  55 tests (P0/P1 ledger: evidence, gate, budget, incident, sandbox)
 ```
 
 ## Next steps (not done)

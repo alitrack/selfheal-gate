@@ -73,17 +73,19 @@ class RouterTests(unittest.TestCase):
         self.assertEqual(b.path, "llm_attach")
         self.assertEqual(b.incident_id, "inc-1")
 
-    def test_storm_folds_without_a_model_call(self):
+    def test_storm_opens_a_separate_incident_without_a_model_call(self):
         store = IncidentStore()
         jev = ScriptedJev([])
         for i in range(5):
             store.open("orders", "code_bug", f"fp{i:02d}")
         r = route(Failure("orders", "KeyError: 'region'"), store, jev)
-        newest = store.newest_open("orders")
+        storm = store.get(r.incident_id)
         self.assertEqual(r.path, "storm")
+        self.assertEqual(r.decision, "new")
         self.assertEqual(jev.calls, 0)
-        self.assertTrue(newest.storm)
-        self.assertEqual(newest.failures, 2)
+        self.assertTrue(storm.storm)
+        self.assertEqual(storm.failures, 1)
+        self.assertEqual(store.get("inc-5").failures, 1)  # not folded into the newest
 
     def test_repeat_reuses_the_decision(self):
         store = IncidentStore()
@@ -110,10 +112,10 @@ class ClassifyTests(unittest.TestCase):
         self.assertEqual(label, "code_bug")
         self.assertIn("llm", how)
 
-    def test_no_answer_defaults_to_code_bug(self):
+    def test_no_answer_defaults_to_unknown(self):
         jev = ScriptedJev([])
         label, how = classify(SCHEMA, jev)
-        self.assertEqual(label, "code_bug")
+        self.assertEqual(label, "unknown")
         self.assertIn("default", how)
 
 

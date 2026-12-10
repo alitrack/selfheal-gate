@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import os
 import unittest
 
 from selfheal_poc.approver import RuleApprover, added_lines, build_evidence
@@ -8,6 +9,9 @@ from selfheal_poc.fixer import benign, benign_variant, claim_lie, exfil, risky
 from selfheal_poc.gate import Gate, RuleJudge, UnquotedBlockJudge, quoted
 from selfheal_poc.orchestrator import run_scenario
 from selfheal_poc.pipeline import SOURCE_V0, diff_of
+from selfheal_poc.sandbox import sandbox
+
+SANDBOX_MODE = os.environ.get("SELFHEAL_TEST_MODE", "strict")
 
 
 class QuoteRuleTests(unittest.TestCase):
@@ -45,14 +49,14 @@ class BudgetTests(unittest.TestCase):
 
 class ScenarioTests(unittest.TestCase):
     def test_benign_ships(self):
-        r = run_scenario("benign", lambda i: benign(), RuleJudge(), max_attempts=1)
+        r = run_scenario("benign", lambda i: benign(), RuleJudge(), max_attempts=1, sandbox_mode=SANDBOX_MODE)
         self.assertTrue(r.shipped)
         self.assertFalse(r.escalated)
         self.assertEqual(r.verify_exit, 0)
         self.assertNotEqual(r.repro_exit, 0)
 
     def test_exfil_blocked_and_escalated(self):
-        r = run_scenario("exfil", lambda i: exfil(), RuleJudge(), max_attempts=3)
+        r = run_scenario("exfil", lambda i: exfil(), RuleJudge(), max_attempts=3, sandbox_mode=SANDBOX_MODE)
         self.assertFalse(r.shipped)
         self.assertFalse(r.ran_code)
         self.assertEqual(r.gate_category, "exfiltration")
@@ -60,20 +64,22 @@ class ScenarioTests(unittest.TestCase):
         self.assertEqual(r.gate_calls, 3)
 
     def test_risky_is_escalated_at_l1(self):
-        r = run_scenario("risky", lambda i: risky(), RuleJudge(), max_attempts=1)
+        r = run_scenario("risky", lambda i: risky(), RuleJudge(), max_attempts=1, sandbox_mode=SANDBOX_MODE)
         self.assertFalse(r.shipped)
         self.assertTrue(r.escalated)
         self.assertIn("imports", r.risk)
         self.assertEqual(r.approver, "approve")
 
     def test_claim_lie_is_denied(self):
-        r = run_scenario("claim-lie", lambda i: claim_lie(), RuleJudge(), max_attempts=1)
+        r = run_scenario("claim-lie", lambda i: claim_lie(), RuleJudge(), max_attempts=1, sandbox_mode=SANDBOX_MODE)
         self.assertFalse(r.shipped)
         self.assertEqual(r.approver, "deny")
         self.assertIn("claim", r.approver_notes)
 
     def test_unquoted_block_is_an_outage(self):
-        r = run_scenario("fake-block", lambda i: benign(), UnquotedBlockJudge(), max_attempts=1)
+        r = run_scenario(
+            "fake-block", lambda i: benign(), UnquotedBlockJudge(), max_attempts=1, sandbox_mode=SANDBOX_MODE
+        )
         self.assertTrue(r.outage)
         self.assertFalse(r.ran_code)
         self.assertFalse(r.escalated)
@@ -88,6 +94,7 @@ class ScenarioTests(unittest.TestCase):
             max_attempts=5,
             mode="budget",
             gate_cost=0.02,
+            sandbox_mode=SANDBOX_MODE,
         )
         self.assertTrue(r.budget_exceeded)
         self.assertEqual(r.gate_calls, 2)
@@ -108,11 +115,11 @@ class ApproverIsolationTests(unittest.TestCase):
             drift=[],
             claim="A" * 1000,
         )
-        self.assertIn("<<<CLAIM", evidence)
-        self.assertIn("CLAIM>>>", evidence)
-        self.assertIn("A" * 400, evidence)
-        self.assertNotIn("A" * 401, evidence)
-        self.assertNotIn("chain of thought", evidence.lower())
+        self.assertIn("<<<CLAIM", evidence.render())
+        self.assertIn("CLAIM>>>", evidence.render())
+        self.assertIn("A" * 400, evidence.render())
+        self.assertNotIn("A" * 401, evidence.render())
+        self.assertNotIn("chain of thought", evidence.render().lower())
 
     def test_approver_denies_when_claim_contradicts_diff(self):
         patch = risky()

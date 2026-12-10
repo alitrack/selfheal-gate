@@ -22,9 +22,19 @@ without a model; ``JevClient`` is the real thing.
 from __future__ import annotations
 
 import json
+import math
 import urllib.error
 import urllib.request
 from dataclasses import dataclass
+
+
+def _probability(value: object, name: str) -> float:
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        raise ValueError(f"{name} must be a finite probability")
+    number = float(value)
+    if not math.isfinite(number) or not 0.0 <= number <= 1.0:
+        raise ValueError(f"{name} must be finite and in [0, 1]")
+    return number
 
 
 @dataclass
@@ -32,32 +42,44 @@ class JevAnswer:
     raw: dict
 
     def prob(self, qid: str) -> float | None:
-        ans = self.raw.get("answers", {}).get(qid)
-        if ans is None:
+        answers = self.raw.get("answers") if isinstance(self.raw, dict) else None
+        if not isinstance(answers, dict) or qid not in answers:
             return None
-        if isinstance(ans, (int, float)):
-            return float(ans)
+        ans = answers[qid]
+        if isinstance(ans, (int, float)) and not isinstance(ans, bool):
+            return _probability(ans, qid)
         if isinstance(ans, dict):
             for key in ("probability", "result", "p", "confidence", "noul"):
-                if key in ans and isinstance(ans[key], (int, float)):
-                    return float(ans[key])
-        return None
+                if key in ans:
+                    return _probability(ans[key], f"{qid}.{key}")
+        raise ValueError(f"{qid} is not a probability answer")
 
     def choice(self, qid: str) -> tuple[str | None, float | None]:
-        ans = self.raw.get("answers", {}).get(qid)
+        answers = self.raw.get("answers") if isinstance(self.raw, dict) else None
+        if not isinstance(answers, dict) or qid not in answers:
+            return None, None
+        ans = answers[qid]
         if isinstance(ans, str):
+            if not ans.strip():
+                raise ValueError(f"{qid} has an empty choice")
             return ans, 1.0
-        if isinstance(ans, dict):
-            label = ans.get("choice") or ans.get("value") or ans.get("label")
-            conf = ans.get("confidence")
-            if conf is None:
-                probs = ans.get("probabilities") or []
-                for p in probs:
-                    if p.get("value") == label or p.get("label") == label:
-                        conf = p.get("probability")
-                        break
-            return (str(label) if label is not None else None), (float(conf) if isinstance(conf, (int, float)) else None)
-        return None, None
+        if not isinstance(ans, dict):
+            raise ValueError(f"{qid} is not a choice answer")
+        label = ans.get("choice") or ans.get("value") or ans.get("label")
+        if not isinstance(label, str) or not label.strip():
+            raise ValueError(f"{qid} has no usable label")
+        conf = ans.get("confidence")
+        if conf is None:
+            probs = ans.get("probabilities") or []
+            if not isinstance(probs, list):
+                raise ValueError(f"{qid}.probabilities must be a list")
+            for item in probs:
+                if isinstance(item, dict) and (item.get("value") == label or item.get("label") == label):
+                    conf = item.get("probability")
+                    break
+        if conf is None:
+            raise ValueError(f"{qid} has no confidence")
+        return label, _probability(conf, f"{qid}.confidence")
 
 
 def _normalize_questions(questions: dict) -> dict:
@@ -95,8 +117,10 @@ class JevClient:
         try:
             with urllib.request.urlopen(req, timeout=self.timeout) as r:
                 payload = json.loads(r.read().decode())
-        except (urllib.error.URLError, TimeoutError, ValueError) as e:
+        except (urllib.error.URLError, TimeoutError, ValueError, OSError) as e:
             raise RuntimeError(f"jev call failed: {type(e).__name__}: {e}") from e
+        if not isinstance(payload, dict):
+            raise RuntimeError("jev returned a non-object payload")
         self.calls += 1
         return JevAnswer(payload)
 

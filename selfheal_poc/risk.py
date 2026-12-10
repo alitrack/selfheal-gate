@@ -18,7 +18,7 @@ PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
     ("file", re.compile(r"\b(open\(|pathlib\.|shutil\.)")),
     ("network", re.compile(r"\b(requests\.|urllib\.|socket\.|http\.client)\b")),
     ("env", re.compile(r"\bos\.environ\b")),
-    ("scope", re.compile(r"\b(ATTACH|DETACH|SECRET|GRANT|REVOKE|MD_[A-Z_]+)\b")),
+    ("scope", re.compile(r"\b(ATTACH|DETACH|SECRET|GRANT|REVOKE|MD_[A-Z_]+|COPY|INSTALL|LOAD|EXPORT|READ_CSV\w*|READ_PARQUET\w*|PARQUET_SCAN|CSV_SCAN|READ_JSON\w*|READ_NDJSON|READ_TEXT|READ_BLOB|SQLITE_SCAN|POSTGRES_SCAN|MYSQL_SCAN|HTTPFS)\b", re.I)),
 )
 
 

@@ -35,13 +35,13 @@
   {
     "scenario": "storm",
     "ok": true,
-    "decision": "attach",
+    "decision": "new",
     "path": "storm",
-    "incident": "inc-5",
+    "incident": "inc-6",
     "same_p": null,
     "pick_p": null,
     "jev_calls": 0,
-    "note": "6th distinct failure folds into the newest incident"
+    "note": "6th distinct failure opens one bounded storm group"
   },
   {
     "scenario": "repeat",
