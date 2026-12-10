@@ -35,12 +35,36 @@ CLASSES: dict[str, str] = {
     "code_bug": "A bug or schema drift in the pipeline code; a code fix is appropriate.",
     "source_outage": "The upstream source is down, rate-limiting, or returning server errors; watch it.",
     "credentials": "A credential, token, permission or authentication problem; escalate to a human.",
+    "unknown": "The root cause is not established; investigate before changing code.",
 }
+
+STATUSES = frozenset(
+    {"new", "investigating", "fixing", "verifying", "waiting_approval", "resolved", "failed", "parked"}
+)
+OPEN_STATUSES = ("new", "investigating", "fixing", "verifying", "waiting_approval")
+_OPEN_SQL = "(" + ", ".join(f"'{status}'" for status in OPEN_STATUSES) + ")"
 
 _UUID = re.compile(r"\b[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}\b")
 _HEX = re.compile(r"\b[0-9a-fA-F]{12,}\b")
-_NUM = re.compile(r"\b\d+(?:\.\d+)?\b")
+# Comma-grouped numbers are one token; otherwise a plain integer/decimal.
+_NUMBER = re.compile(r"\b\d{1,3}(?:,\d{3})+\b|\b\d+(?:\.\d+)?\b")
 _KEYED_ID = re.compile(r"\b(run|request|trace|job|incident|flight|task)_id\s*=\s*\S+", re.I)
+
+
+def _mask_number(match: re.Match[str]) -> str:
+    """Keep stable 3-digit codes (HTTP 429/404/500); mask volatile numbers.
+
+    Volatile: decimals, comma-grouped counts, 1-2 digit row/attempt numbers,
+    and 4+ digit ids. A 3-digit number is kept because status and error codes
+    live there; a 3-digit row number is a known false negative of the
+    heuristic, documented rather than guessed away.
+    """
+    token = match.group(0)
+    if "," in token or "." in token:
+        return "<n>"
+    if len(token) == 3:
+        return token
+    return "<n>"
 
 
 def mask(text: str) -> str:
@@ -48,7 +72,7 @@ def mask(text: str) -> str:
     out = _KEYED_ID.sub(lambda m: f"{m.group(1)}_id=<id>", text)
     out = _UUID.sub("<id>", out)
     out = _HEX.sub("<id>", out)
-    out = _NUM.sub("<n>", out)
+    out = _NUMBER.sub(_mask_number, out)
     return re.sub(r"\s+", " ", out).strip()
 
 
@@ -65,6 +89,7 @@ class Incident:
     fingerprint: str
     failures: int
     storm: bool
+    summary: str = ""
 
 
 class IncidentStore:
@@ -85,10 +110,23 @@ class IncidentStore:
                 opened_at   TIMESTAMPTZ,
                 last_seen   TIMESTAMPTZ,
                 failures    INTEGER,
-                storm       BOOLEAN
+                storm       BOOLEAN,
+                summary     VARCHAR
             )
             """
         )
+        self.con.execute(
+            """
+            CREATE TABLE IF NOT EXISTS incident_fingerprint (
+                incident_id VARCHAR,
+                fingerprint VARCHAR,
+                source      VARCHAR,
+                created_at  TIMESTAMPTZ,
+                UNIQUE (incident_id, fingerprint)
+            )
+            """
+        )
+        self._migrate()
         self.con.execute(
             """
             CREATE TABLE IF NOT EXISTS routing (
@@ -105,46 +143,100 @@ class IncidentStore:
             """
         )
 
+    def _migrate(self) -> None:
+        """Add summary to an incidents table created by an older PoC version."""
+        existing = {row[1] for row in self.con.execute("PRAGMA table_info('incidents')").fetchall()}
+        if "summary" not in existing:
+            self.con.execute("ALTER TABLE incidents ADD COLUMN summary VARCHAR")
+
+    def _add_fingerprint(self, incident_id: str, fp: str, source: str, now: dt.datetime) -> None:
+        self.con.execute(
+            "INSERT INTO incident_fingerprint "
+            "SELECT ?, ?, ?, ? WHERE NOT EXISTS ("
+            "SELECT 1 FROM incident_fingerprint WHERE incident_id = ? AND fingerprint = ?)",
+            [incident_id, fp, source, now, incident_id, fp],
+        )
+
     @staticmethod
     def _now(now: dt.datetime | None) -> dt.datetime:
         return now or dt.datetime.now(dt.timezone.utc)
 
-    def open(self, pipeline: str, cls: str, fp: str, now: dt.datetime | None = None) -> str:
+    def open(
+        self,
+        pipeline: str,
+        cls: str,
+        fp: str,
+        now: dt.datetime | None = None,
+        summary: str = "",
+        storm: bool = False,
+    ) -> str:
         now = self._now(now)
         n = self.con.execute("SELECT nextval('incident_seq')").fetchone()[0]
         inc_id = f"inc-{n}"
         self.con.execute(
-            "INSERT INTO incidents VALUES (?, ?, ?, 'new', ?, ?, ?, 1, FALSE)",
-            [inc_id, pipeline, cls, fp, now, now],
+            "INSERT INTO incidents VALUES (?, ?, ?, 'new', ?, ?, ?, 1, ?, ?)",
+            [inc_id, pipeline, cls, fp, now, now, storm, summary],
         )
+        self._add_fingerprint(inc_id, fp, "primary", now)
         return inc_id
 
-    def attach(self, inc_id: str, fp: str, now: dt.datetime | None = None, storm: bool = False) -> None:
+    def attach(
+        self,
+        inc_id: str,
+        fp: str,
+        now: dt.datetime | None = None,
+        storm: bool = False,
+        source: str = "attach",
+    ) -> None:
         now = self._now(now)
         self.con.execute(
             "UPDATE incidents SET failures = failures + 1, last_seen = ?, storm = storm OR ? WHERE id = ?",
             [now, storm, inc_id],
         )
+        self._add_fingerprint(inc_id, fp, source, now)
 
     def by_fingerprint(self, pipeline: str, fp: str) -> str | None:
         row = self.con.execute(
-            "SELECT id FROM incidents WHERE pipeline = ? AND fingerprint = ? ORDER BY opened_at DESC LIMIT 1",
-            [pipeline, fp],
+            f"""
+            SELECT id FROM (
+                SELECT id, opened_at FROM incidents
+                WHERE pipeline = ? AND fingerprint = ? AND status IN {_OPEN_SQL}
+                UNION ALL
+                SELECT i.id, i.opened_at FROM incidents i
+                JOIN incident_fingerprint a ON i.id = a.incident_id
+                WHERE i.pipeline = ? AND a.fingerprint = ? AND i.status IN {_OPEN_SQL}
+            ) ORDER BY opened_at DESC LIMIT 1
+            """,
+            [pipeline, fp, pipeline, fp],
         ).fetchone()
         return row[0] if row else None
 
+    def transition(self, inc_id: str, status: str, reason: str = "", now: dt.datetime | None = None) -> None:
+        """Record a status change; a resolved incident is no longer a routing target."""
+        if status not in STATUSES:
+            raise ValueError(f"invalid incident status {status!r}")
+        current = self.get(inc_id)
+        if current is None:
+            raise KeyError(inc_id)
+        now = self._now(now)
+        self.con.execute("UPDATE incidents SET status = ?, last_seen = ? WHERE id = ?", [status, now, inc_id])
+        self.con.execute(
+            "INSERT INTO routing VALUES (?, ?, ?, ?, 'transition', 'status', NULL, NULL, ?)",
+            [now, current.pipeline, current.fingerprint, inc_id, f"{current.status}->{status}: {reason}"],
+        )
+
     def candidates(self, pipeline: str) -> list[Incident]:
         rows = self.con.execute(
-            "SELECT id, pipeline, class, status, fingerprint, failures, storm FROM incidents "
-            "WHERE pipeline = ? AND status IN ('new', 'fixing') ORDER BY opened_at",
+            f"SELECT id, pipeline, class, status, fingerprint, failures, storm, summary FROM incidents "
+            f"WHERE pipeline = ? AND status IN {_OPEN_SQL} ORDER BY opened_at",
             [pipeline],
         ).fetchall()
         return [Incident(*r) for r in rows]
 
     def newest_open(self, pipeline: str) -> Incident | None:
         row = self.con.execute(
-            "SELECT id, pipeline, class, status, fingerprint, failures, storm FROM incidents "
-            "WHERE pipeline = ? AND status IN ('new', 'fixing') ORDER BY opened_at DESC LIMIT 1",
+            f"SELECT id, pipeline, class, status, fingerprint, failures, storm, summary FROM incidents "
+            f"WHERE pipeline = ? AND status IN {_OPEN_SQL} ORDER BY opened_at DESC LIMIT 1",
             [pipeline],
         ).fetchone()
         return Incident(*row) if row else None
@@ -161,7 +253,7 @@ class IncidentStore:
 
     def get(self, inc_id: str) -> Incident | None:
         row = self.con.execute(
-            "SELECT id, pipeline, class, status, fingerprint, failures, storm FROM incidents WHERE id = ?",
+            "SELECT id, pipeline, class, status, fingerprint, failures, storm, summary FROM incidents WHERE id = ?",
             [inc_id],
         ).fetchone()
         return Incident(*row) if row else None
@@ -209,7 +301,9 @@ class RouteResult:
 def _state(pipeline: str, masked: str, candidates: list[Incident]) -> str:
     lines = [f"Pipeline: {pipeline}", f"New failure: {masked}", "", "Current incidents:"]
     for c in candidates:
-        lines.append(f"- {c.id} | class={c.cls} | status={c.status} | failures={c.failures}")
+        lines.append(
+            f"- {c.id} | class={c.cls} | status={c.status} | failures={c.failures} | error={c.summary[:120]}"
+        )
     return "\n".join(lines)
 
 
@@ -253,7 +347,7 @@ def classify(masked: str, jev, llm=None) -> tuple[str, str]:
                 return out, f"llm {out}"
         except Exception:
             pass
-    return "code_bug", "default code_bug"
+    return "unknown", "default unknown"
 
 
 def route(
@@ -270,24 +364,32 @@ def route(
     # 1. Exact repeat: reuse the earlier decision, no model call.
     prev = store.by_fingerprint(failure.pipeline, fp)
     if prev:
-        store.attach(prev, fp, now)
+        store.attach(prev, fp, now, source="repeat")
         store.log_route(failure.pipeline, fp, prev, "attach", "repeat", None, None, "exact repeat", now)
         return RouteResult("attach", prev, "repeat", masked, fp, detail="exact repeat")
 
-    # 2. Storm cap: fold into the newest open incident, no model call.
+    # 2. Storm cap: open a separate incident, keep the root cause unknown, no model call.
     if store.count_new_kinds_last_hour(failure.pipeline, now) >= storm_limit:
-        newest = store.newest_open(failure.pipeline)
-        if newest:
-            store.attach(newest.id, fp, now, storm=True)
-            store.log_route(failure.pipeline, fp, newest.id, "attach", "storm", None, None, "storm cap", now)
-            return RouteResult("attach", newest.id, "storm", masked, fp, detail="storm cap")
+        inc = store.open(failure.pipeline, "unknown", fp, now, summary=masked, storm=True)
+        store.log_route(
+            failure.pipeline,
+            fp,
+            inc,
+            "new",
+            "storm",
+            None,
+            None,
+            "storm cap: separate incident, root cause unknown",
+            now,
+        )
+        return RouteResult("new", inc, "storm", masked, fp, detail="storm cap")
 
     candidates = store.candidates(failure.pipeline)
 
     # 3. No open incident: classify and open one.
     if not candidates:
         cls, how = classify(masked, jev, llm)
-        inc = store.open(failure.pipeline, cls, fp, now)
+        inc = store.open(failure.pipeline, cls, fp, now, summary=masked)
         store.log_route(failure.pipeline, fp, inc, "new", "first", None, None, how, now)
         return RouteResult("new", inc, "first", masked, fp, detail=how)
 
@@ -296,7 +398,7 @@ def route(
         ans = jev.ask(_state(failure.pipeline, masked, candidates), _questions(candidates))
     except Exception as e:
         cls, how = classify(masked, jev, llm)
-        inc = store.open(failure.pipeline, cls, fp, now)
+        inc = store.open(failure.pipeline, cls, fp, now, summary=masked)
         store.log_route(failure.pipeline, fp, inc, "new", "jev_error", None, None, f"{type(e).__name__}: {e}", now)
         return RouteResult("new", inc, "jev_error", masked, fp, detail=how)
 
@@ -305,13 +407,13 @@ def route(
     ids = {c.id for c in candidates}
 
     if same_p is not None and same_p >= MATCH_YES and pick in ids and (pick_p or 0.0) >= PICK_SURE:
-        store.attach(pick, fp, now)
+        store.attach(pick, fp, now, source="jev_attach")
         store.log_route(failure.pipeline, fp, pick, "attach", "jev_attach", same_p, pick_p, "clear yes + clear pick", now)
         return RouteResult("attach", pick, "jev_attach", masked, fp, same_p, pick_p, "clear yes + clear pick")
 
     if same_p is not None and same_p <= MATCH_NO:
         cls, how = classify(masked, jev, llm)
-        inc = store.open(failure.pipeline, cls, fp, now)
+        inc = store.open(failure.pipeline, cls, fp, now, summary=masked)
         store.log_route(failure.pipeline, fp, inc, "new", "jev_new", same_p, pick_p, how, now)
         return RouteResult("new", inc, "jev_new", masked, fp, same_p, pick_p, how)
 
@@ -320,18 +422,18 @@ def route(
         try:
             out = llm.route(masked, candidates)
             if out in ids:
-                store.attach(out, fp, now)
+                store.attach(out, fp, now, source="llm_attach")
                 store.log_route(failure.pipeline, fp, out, "attach", "llm_attach", same_p, pick_p, "llm pick", now)
                 return RouteResult("attach", out, "llm_attach", masked, fp, same_p, pick_p, "llm pick")
             if out == "new_incident":
                 cls, how = classify(masked, jev, llm)
-                inc = store.open(failure.pipeline, cls, fp, now)
+                inc = store.open(failure.pipeline, cls, fp, now, summary=masked)
                 store.log_route(failure.pipeline, fp, inc, "new", "llm_new", same_p, pick_p, how, now)
                 return RouteResult("new", inc, "llm_new", masked, fp, same_p, pick_p, how)
         except Exception:
             pass
 
     cls, how = classify(masked, jev, llm)
-    inc = store.open(failure.pipeline, cls, fp, now)
+    inc = store.open(failure.pipeline, cls, fp, now, summary=masked)
     store.log_route(failure.pipeline, fp, inc, "new", "unsure_new", same_p, pick_p, how, now)
     return RouteResult("new", inc, "unsure_new", masked, fp, same_p, pick_p, how)

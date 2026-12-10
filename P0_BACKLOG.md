@@ -7,8 +7,8 @@
 
 ## How to use this ledger
 
-1. Pick one batch. Run `python -m pytest -q`: after Batch 3 the baseline is
-   **37 passed, 9 xfailed** (Phase 0 was 26/20).
+1. Pick one batch. Run `python -m pytest -q`: after Batch 4 the baseline is
+   **44 passed, 2 xfailed** (Phase 0 was 26/20).
 2. Implement the smallest fix. The batch's tests must flip from `xfail` to
    `XPASS`.
 3. Remove the corresponding `xfail` markers in the same commit. `strict=True`
@@ -73,6 +73,12 @@ Acceptance: every gate call has one row, sums never exceed the cap under the
 re-judge path, and a malformed model response cannot escape as a raw exception.
 
 ### Batch 4 — incident router (I-01/I-02/I-03/I-04/I-05/I-06)
+
+**Status: done.** `mask` keeps 3-digit status/error codes; `incident_fingerprint`
+stores merged aliases; `by_fingerprint` filters open statuses and `transition()`
+records changes; the storm cap opens a separate incident with an unknown root
+cause; candidates carry a masked error summary; unclassifiable failures default
+to `unknown`.
 
 | ID | Current | Target | Test | Minimal fix |
 |---|---|---|---|---|

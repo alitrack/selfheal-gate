@@ -107,37 +107,39 @@ scenario   decision path         incident  same  pick  jev  ok  note
 same-root  attach   jev_attach   inc-1    0.92  0.90    2  PASS  second failure attaches to inc-1
 new-root   new      jev_new      inc-2    0.05  0.97    3  PASS  clear no opens a credentials incident
 unsure     new      llm_new      inc-2    0.55  0.60    3  PASS  middle band goes to the LLM, then a new incident
-storm      attach   storm        inc-5       -     -    0  PASS  6th distinct failure folds into the newest incident
+storm      new      storm        inc-6       -     -    0  PASS  6th distinct failure opens a separate storm incident
 repeat     attach   repeat       inc-1       -     -    1  PASS  masked numbers make the second failure a repeat
 jev-error  new      jev_error    inc-2       -     -    3  PASS  a failed Jev call opens a new incident, never hides it
 ```
 
 The thresholds are copied from the source (`MATCH_YES=0.8`, `MATCH_NO=0.3`,
 `PICK_SURE=0.8`). The two model-free paths matter as much as the model path:
-an exact repeat reuses the earlier decision, and a storm folds into the newest
-open incident instead of spawning a new investigation per error. The
-`jev-error` row is the safety property: when the model is unreachable, the
-failure is still recorded — it opens a new incident rather than disappearing
-into an old one.
+an exact repeat reuses the earlier decision, and a storm opens a separate
+incident flagged `storm`, keeping each failure's root cause unknown instead of
+folding it into an unrelated one. The `jev-error` row is the safety property:
+when the model is unreachable, the failure is still recorded — it opens a new
+incident rather than disappearing into an old one.
 
-Real Jev smoke (2026-12-10, Mac decision gateway, Clef-flash; one run, latency varies):
+Real Jev smoke (2026-12-10, Mac decision gateway, Clef-flash; one run after the
+candidate-error-summary fix, latency varies):
 
 ```
 case      decision path         incident   same   pick class              ms
-schema-1  new      first        inc-1        -      - code_bug          435
-schema-2  attach   jev_attach   inc-1    0.852  0.842 code_bug          555
-auth      new      jev_new      inc-2    0.182  0.671 credentials       692
+--------------------------------------------------------------------------------
+schema-1  new      first        inc-1        -      - code_bug          608
+schema-2  new      unsure_new   inc-2    0.867  0.753 code_bug          590
+auth      new      jev_new      inc-3    0.016  0.955 credentials       701
 repeat    attach   repeat       inc-1        -      - code_bug            3
 ```
 
-The second schema failure attached at 0.852/0.842 — just above the 0.8/0.8
-thresholds, which is a useful reminder that the dead zone is real. The auth
-failure got a clear no (0.182) and a `credentials` class (0.96); the exact
-repeat hit the fingerprint cache in 3 ms with no model call.
-`run_live_incident.py` reproduces this; `tests/test_incident.py::JevClientTests`
-still covers the wire shape offline. The client normalizes `criteria` from a
-list of structs (TypeSafe's documented form) to a map (the Clef gateway's
-form), so the same request works on both.
+The schema pair now lands in the unsure band: `same` is high (0.867) but the
+pick confidence is 0.753, below the 0.8 threshold, so it opens a new incident
+instead of attaching. That is the safe direction; it also shows that the
+earlier 0.852/0.842 attach was measured against a state without the
+candidate's error text. `run_live_incident.py` reproduces this;
+`tests/test_incident.py::JevClientTests` still covers the wire shape offline.
+The client normalizes `criteria` from a list of structs (TypeSafe's documented
+form) to a map (the Clef gateway's form), so the same request works on both.
 
 ## What is real vs. simulated
 

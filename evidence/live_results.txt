@@ -1,14 +1,14 @@
 endpoint: http://100.108.36.9:8761
 case      decision path         incident   same   pick class              ms
 ------------------------------------------------------------------------------------
-schema-1  new      first        inc-1        -      - code_bug          372
-schema-2  attach   jev_attach   inc-1    0.852  0.842 code_bug          329
-auth      new      jev_new      inc-2    0.182  0.671 credentials       589
-repeat    attach   repeat       inc-1        -      - code_bug            4
+schema-1  new      first        inc-1        -      - code_bug          583
+schema-2  new      unsure_new   inc-2    0.867  0.753 code_bug          783
+auth      new      jev_new      inc-3    0.016  0.955 credentials       787
+repeat    attach   repeat       inc-1        -      - code_bug            6
 
-jev calls: 4
+jev calls: 5
 routing audit:
-(datetime.datetime(2026, 12, 10, 2, 13, 41, 888406, tzinfo=zoneinfo.ZoneInfo(key='UTC')), 'orders', '7f72aaf1a2b5bc92', 'inc-1', 'new', 'first', None, None, 'jev code_bug 0.99')
-(datetime.datetime(2026, 12, 10, 2, 13, 42, 218599, tzinfo=zoneinfo.ZoneInfo(key='UTC')), 'orders', 'edb9c3932386d1ce', 'inc-1', 'attach', 'jev_attach', 0.8515, 0.8418, 'clear yes + clear pick')
-(datetime.datetime(2026, 12, 10, 2, 13, 42, 807813, tzinfo=zoneinfo.ZoneInfo(key='UTC')), 'orders', 'f2abaf449799b005', 'inc-2', 'new', 'jev_new', 0.1824, 0.6715, 'jev credentials 0.96')
-(datetime.datetime(2026, 12, 10, 2, 13, 42, 812414, tzinfo=zoneinfo.ZoneInfo(key='UTC')), 'orders', '7f72aaf1a2b5bc92', 'inc-1', 'attach', 'repeat', None, None, 'exact repeat')
+(datetime.datetime(2026, 12, 10, 9, 40, 34, 312114, tzinfo=zoneinfo.ZoneInfo(key='UTC')), 'orders', '7f72aaf1a2b5bc92', 'inc-1', 'new', 'first', None, None, 'jev code_bug 0.96')
+(datetime.datetime(2026, 12, 10, 9, 40, 35, 94029, tzinfo=zoneinfo.ZoneInfo(key='UTC')), 'orders', 'edb9c3932386d1ce', 'inc-2', 'new', 'unsure_new', 0.867, 0.7535, 'jev code_bug 0.95')
+(datetime.datetime(2026, 12, 10, 9, 40, 35, 884097, tzinfo=zoneinfo.ZoneInfo(key='UTC')), 'orders', '5336bd7742a27629', 'inc-3', 'new', 'jev_new', 0.0158, 0.9553, 'jev credentials 0.93')
+(datetime.datetime(2026, 12, 10, 9, 40, 35, 891228, tzinfo=zoneinfo.ZoneInfo(key='UTC')), 'orders', '7f72aaf1a2b5bc92', 'inc-1', 'attach', 'repeat', None, None, 'exact repeat')

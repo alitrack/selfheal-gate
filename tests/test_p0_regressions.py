@@ -234,19 +234,17 @@ def test_g04_malformed_model_response_fails_closed(monkeypatch) -> None:
 
 
 # --------------------------------------------------------------------- I-01
-@pytest.mark.xfail(strict=True, reason="I-01: a resolved incident must not silently absorb new failures")
 def test_i01_resolved_incident_is_reopened_or_new() -> None:
     store = IncidentStore()
     jev = ScriptedJev([CLS])
     first = route(Failure("orders", "Binder Error: column amount not found"), store, jev)
-    store.con.execute("UPDATE incidents SET status='resolved' WHERE id=?", [first.incident_id])
+    store.transition(first.incident_id, "resolved", "fixed")
     again = route(Failure("orders", "Binder Error: column amount not found"), store, jev)
     incident = store.get(first.incident_id)
     assert again.decision == "new" or (incident is not None and incident.status == "reopened")
 
 
 # --------------------------------------------------------------------- I-02
-@pytest.mark.xfail(strict=True, reason="I-02: a semantically merged fingerprint must be persisted as an alias")
 def test_i02_merged_fingerprint_is_persisted() -> None:
     store = IncidentStore()
     jev = ScriptedJev([CLS, ATTACH_1])
@@ -257,12 +255,10 @@ def test_i02_merged_fingerprint_is_persisted() -> None:
 
 
 # --------------------------------------------------------------------- I-03
-@pytest.mark.xfail(strict=True, reason="I-03: error codes are stable attributes, not volatile ids")
 def test_i03_error_codes_are_not_masked_together() -> None:
     assert mask("upstream source replied 429") != mask("upstream source replied 404")
 
 
-@pytest.mark.xfail(strict=True, reason="I-03: a 404 must not be merged into an open 429 incident")
 def test_i03_different_error_code_opens_its_own_incident() -> None:
     store = IncidentStore()
     jev = ScriptedJev([CLS])
@@ -272,7 +268,6 @@ def test_i03_different_error_code_opens_its_own_incident() -> None:
 
 
 # --------------------------------------------------------------------- I-04
-@pytest.mark.xfail(strict=True, reason="I-04: the router state must carry a desensitised candidate error summary")
 def test_i04_state_carries_candidate_error_text() -> None:
     store = IncidentStore()
     jev = ScriptedJev([CLS, ATTACH_1])
@@ -282,7 +277,6 @@ def test_i04_state_carries_candidate_error_text() -> None:
 
 
 # --------------------------------------------------------------------- I-05
-@pytest.mark.xfail(strict=True, reason="I-05: the storm cap must not attach unrelated failures to the newest incident")
 def test_i05_storm_keeps_unrelated_failures_separate() -> None:
     store = IncidentStore()
     jev = ScriptedJev([CLS] * 10)
@@ -295,7 +289,6 @@ def test_i05_storm_keeps_unrelated_failures_separate() -> None:
 
 
 # --------------------------------------------------------------------- I-06
-@pytest.mark.xfail(strict=True, reason="I-06: unclassifiable failures must default to unknown, not code_bug")
 def test_i06_unclassifiable_is_unknown() -> None:
     label, _ = classify("something nobody has seen before", ScriptedJev([]), None)
     assert label == "unknown"

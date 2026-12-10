@@ -125,6 +125,22 @@ as `GateOutage`.
 Result: **37 passed, 9 xfailed**; the B-01/B-01c/G-02/G-04 tests pass without
 markers. Local strict mode and the live Qwen smoke both pass.
 
+## Update — Batch 4 landed
+
+`incident.py` now keeps 3-digit status/error codes in the mask, stores merged
+fingerprints as aliases (`incident_fingerprint`), filters `by_fingerprint` by
+open statuses, records status changes through `transition()`, opens a separate
+storm incident instead of folding unrelated failures, carries the masked error
+summary into the router state, and defaults unclassifiable failures to
+`unknown`.
+
+Result: **44 passed, 2 xfailed**; all I-01..I-06 tests pass without markers.
+Live Jev after the change: `schema-2` now lands in the unsure band
+(`same=0.867`, `pick=0.753`) and opens `inc-2`; `auth` opens `inc-3`;
+`repeat` still hits `inc-1`. The old 0.852/0.842 attach was measured against a
+state without the candidate error summary. `evidence/live_results.txt` holds
+the new run.
+
 ## Caveats
 
 - The live gateway is the author's Mac decision gateway (Clef-flash); it is
