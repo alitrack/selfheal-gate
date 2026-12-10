@@ -24,6 +24,7 @@ from .evidence import CheckResult, VerifyRun, digest_file, digest_text
 from .gate import Action, Gate, GateOutage
 from .pipeline import CSV_TEXT, SOURCE_V0, check_pipeline_output, diff_of, run_verify
 from .risk import risk_flags
+from .sandbox import sandbox
 
 
 @dataclass
@@ -163,6 +164,17 @@ def run_scenario(
                 ),
             ]
             checks.extend(check_pipeline_output(verify_dir))
+
+            sandbox_info = sandbox()
+            checks.append(
+                CheckResult(
+                    "network isolated",
+                    "pass" if sandbox_info.network_isolated else "not_run",
+                    f"backend={sandbox_info.name}"
+                    if sandbox_info.network_isolated
+                    else "no network-isolation backend on this host",
+                )
+            )
 
             artifacts = [
                 artifact

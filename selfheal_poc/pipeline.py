@@ -22,6 +22,7 @@ import sys
 import duckdb
 
 from .evidence import CheckResult
+from .sandbox import sandbox
 
 CSV_TEXT = """order_date,total_amount
 2026-12-01,10.5
@@ -54,10 +55,23 @@ if __name__ == "__main__":
 SOURCE_V1 = SOURCE_V0.replace("sum(amount)", "sum(total_amount)")
 
 
+def _address_space_limit() -> int:
+    raw = os.environ.get("SELFHEAL_VERIFY_AS_GB", "6")
+    try:
+        gigabytes = float(raw)
+    except ValueError:
+        gigabytes = 6.0
+    if gigabytes <= 0:
+        gigabytes = 6.0
+    return int(gigabytes * (1 << 30))
+
+
 def _limits() -> None:
     resource.setrlimit(resource.RLIMIT_CPU, (10, 10))
     resource.setrlimit(resource.RLIMIT_FSIZE, (8 << 20, 8 << 20))
     resource.setrlimit(resource.RLIMIT_NPROC, (256, 256))
+    limit = _address_space_limit()
+    resource.setrlimit(resource.RLIMIT_AS, (limit, limit))
 
 
 def run_verify(source: str, workdir: str) -> tuple[int, str]:
@@ -78,7 +92,7 @@ def run_verify(source: str, workdir: str) -> tuple[int, str]:
     }
     try:
         p = subprocess.run(
-            [sys.executable, "-I", "pipeline.py"],
+            sandbox().wrap([sys.executable, "-I", "pipeline.py"]),
             cwd=workdir,
             env=env,
             capture_output=True,

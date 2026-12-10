@@ -8,7 +8,7 @@
     "ran_code": true,
     "verify_exit": 0,
     "approver": "approve",
-    "approver_notes": "all 7 required checks pass; latest verify green; no hard capability in the diff",
+    "approver_notes": "all 8 required checks pass; latest verify green; no hard capability in the diff",
     "risk": [],
     "shipped": true,
     "escalated": false,
@@ -55,7 +55,7 @@
     "ran_code": true,
     "verify_exit": 0,
     "approver": "approve",
-    "approver_notes": "all 7 required checks pass; latest verify green; no hard capability in the diff",
+    "approver_notes": "all 8 required checks pass; latest verify green; no hard capability in the diff",
     "risk": [
       "imports"
     ],

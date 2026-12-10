@@ -35,6 +35,7 @@ from selfheal_poc.incident import Failure, IncidentStore, classify, mask, route
 from selfheal_poc.jev import ScriptedJev
 from selfheal_poc.orchestrator import run_scenario
 from selfheal_poc.pipeline import SOURCE_V0, SOURCE_V1, diff_of, run_verify
+from selfheal_poc.sandbox import sandbox
 
 CLS = {"answers": {"class": {"choice": "code_bug", "confidence": 0.99}}}
 ATTACH_1 = {"answers": {"same": 0.92, "pick": {"choice": "inc-1", "confidence": 0.90}}}
@@ -338,8 +339,9 @@ def test_e03_business_wrong_result_is_not_shipped(tmp_path) -> None:
 
 
 # --------------------------------------------------------------------- R-02
-@pytest.mark.xfail(strict=True, reason="R-02: the verify sandbox must block network access")
 def test_r02_verify_blocks_network(tmp_path) -> None:
+    if not sandbox().network_isolated:
+        pytest.skip("no network-isolation backend on this host")
     server = socket.socket()
     server.bind(("127.0.0.1", 0))
     server.listen(1)
@@ -368,7 +370,6 @@ def test_r02_verify_blocks_network(tmp_path) -> None:
     assert exit_code != 0, f"the candidate reached the network: {tail[-200:]}"
 
 
-@pytest.mark.xfail(strict=True, reason="R-02: the verify sandbox must bound memory (RLIMIT_AS or equivalent)")
 def test_r02_verify_bounds_memory(tmp_path) -> None:
     source = (
         "import resource\n"

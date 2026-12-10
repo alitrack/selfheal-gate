@@ -7,8 +7,8 @@
 
 ## How to use this ledger
 
-1. Pick one batch. Run `python -m pytest -q`: after Batch 1 the baseline is
-   **29 passed, 17 xfailed** (Phase 0 was 26/20).
+1. Pick one batch. Run `python -m pytest -q`: after Batch 2 the baseline is
+   **31 passed, 15 xfailed** (Phase 0 was 26/20).
 2. Implement the smallest fix. The batch's tests must flip from `xfail` to
    `XPASS`.
 3. Remove the corresponding `xfail` markers in the same commit. `strict=True`
@@ -34,6 +34,12 @@ Acceptance: a `0.5x` candidate and a conflict-marker candidate both end `deny`,
 `NOT_RUN`, or `shipped=False`; a correct candidate still ships.
 
 ### Batch 2 — execution isolation (R-02)
+
+**Status: network + memory done; filesystem/uid open.** `sandbox.py` uses
+`unshare --net --map-root-user`; `run_verify` sets `RLIMIT_AS` (6 GB default).
+The R-02 tests pass on a host with user namespaces; without one the network
+check is `not_run` and approval fails closed. A filesystem confinement backend
+(bind-mount or container) is still required for the full R-02 target.
 
 | ID | Current | Target | Test | Minimal fix |
 |---|---|---|---|---|

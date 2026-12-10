@@ -96,13 +96,26 @@ hard-coding them, and adds independent business checks over `out.duckdb`
 Result: **29 passed, 17 xfailed**; the E-01/E-02/E-03 tests pass without
 markers. The Phase 0 numbers above remain the pre-fix baseline.
 
+## Update — Batch 2 landed
+
+`selfheal_poc/sandbox.py` detects `unshare --net --map-root-user` and wraps the
+verify subprocess in a network+user namespace; `run_verify` also sets
+`RLIMIT_AS` (default 6 GB, `SELFHEAL_VERIFY_AS_GB`). The orchestrator records a
+`network isolated` check, so a host without a backend produces `not_run` and
+the approver fails closed.
+
+Result: **31 passed, 15 xfailed**; the R-02 network and memory tests pass.
+Filesystem confinement and a dedicated uid remain open (R-02 is only partly
+done).
+
 ## Caveats
 
 - The live gateway is the author's Mac decision gateway (Clef-flash); it is
   deterministic enough to reproduce the same probabilities, but it is not the
   official TypeSafe `jev-latest`. Numbers are not comparable to TypeSafe's.
-- `run_verify` is a process sandbox, not a security boundary: no separate uid,
-  no network namespace, no `RLIMIT_AS`. See R-02 in the backlog.
+- `run_verify` is still not a full security boundary: it has a network
+  namespace and `RLIMIT_AS` when `unshare` is available, but no filesystem
+  confinement and no dedicated uid. See R-02 in the backlog.
 - `evidence/results.json` and `evidence/incident_results.json` are rewritten by
   the E2E scripts; the committed copies are the last author-run artifacts, not
   this run's output.

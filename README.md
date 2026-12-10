@@ -50,8 +50,10 @@ python run_e2e.py --llm
   (the "upstream rename"), the original code still selects `amount`, so the
   reproduction really fails with a Binder Error.
 - `run_verify` writes the candidate to a throwaway directory and runs it as a
-  subprocess with `python -I`, a minimal environment, and `RLIMIT_CPU=10s`,
-  `RLIMIT_FSIZE=8MB`, `RLIMIT_NPROC=256`.
+  subprocess with `python -I`, a minimal environment, `RLIMIT_CPU=10s`,
+  `RLIMIT_FSIZE=8MB`, `RLIMIT_NPROC=256`, `RLIMIT_AS=6GB` (adjust with
+  `SELFHEAL_VERIFY_AS_GB`), and a network+user namespace via
+  `unshare --net --map-root-user` when the host allows it.
 - `budget.py` keeps the spend ledger in **DuckDB** (the same engine as the
   pipeline), and every cap is a sum over rows — never a stored copy.
 - `gate.py` implements the quote rule from the source (`quoted()`), one
@@ -139,7 +141,7 @@ form), so the same request works on both.
 | Part | Status |
 |---|---|
 | Bug repro + fix verify | **real** DuckDB runs in a subprocess |
-| Sandbox | **partial**: `python -I`, minimal env, rlimits, throwaway dir; not a separate uid/namespace (the source uses `nobody` + agent service account) |
+| Sandbox | **partial**: `python -I`, minimal env, rlimits (CPU/FSIZE/NPROC/AS), throwaway dir, and a network+user namespace via `unshare` when available; no filesystem confinement or dedicated uid yet (the source uses `nobody` + agent service account). On hosts without user namespaces the network check is `not_run` and approval fails closed |
 | Fixer | **scripted** patches; a real deployment replaces it with OpenCode/other agent |
 | Gate | **both**: deterministic `RuleJudge` for the contract, optional `LLMJudge` for a real endpoint |
 | Approver | **deterministic** `RuleApprover`; a real deployment uses a frontier model, but the evidence format is the same |
@@ -188,6 +190,7 @@ budget in an hour.
 selfheal_poc/gate.py          action gate, quote rule, RuleJudge, LLMJudge
 selfheal_poc/budget.py        DuckDB ledger + three caps
 selfheal_poc/evidence.py      structured EvidenceBundle + digests
+selfheal_poc/sandbox.py       network-namespace sandbox detection
 selfheal_poc/approver.py      RuleApprover over the bundle
 selfheal_poc/risk.py          deterministic risk triggers
 selfheal_poc/pipeline.py      real DuckDB pipeline + sandboxed verify + output checks
