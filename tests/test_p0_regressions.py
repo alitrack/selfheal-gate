@@ -294,10 +294,19 @@ def test_lowercase_sql_capabilities_are_blocked() -> None:
 def test_bwrap_hides_host_files(tmp_path) -> None:
     if not sandbox().filesystem_isolated:
         pytest.skip("filesystem isolation is not available")
-    source = "print(open('/etc/passwd', encoding='utf-8').read())\n"
+    source = "print('SENTINEL', flush=True)\nopen('/etc/passwd', encoding='utf-8').read()\n"
     code, tail = run_verify(source, str(tmp_path / "escape"))
+    assert "SENTINEL" in tail
     assert code != 0
+    assert "FileNotFoundError" in tail
     assert "root:" not in tail
+
+
+def test_verify_does_not_inherit_parent_stdin(tmp_path) -> None:
+    source = "import sys\nprint(repr(sys.stdin.read()), flush=True)\n"
+    code, tail = run_verify(source, str(tmp_path / "stdin"))
+    assert code == 0, tail[-500:]
+    assert "''" in tail
 
 
 # --------------------------------------------------------------------- P1-1
@@ -438,10 +447,29 @@ def test_digest_file_rejects_symlinks_and_oversize(tmp_path) -> None:
     link.symlink_to(real)
     assert digest_file(link) is None
     assert digest_file(real) is not None
+    assert digest_file(real, max_bytes=0) is None
 
     big = tmp_path / "big.bin"
     big.write_bytes(b"x" * ((8 << 20) + 1))
     assert digest_file(big) is None
+
+
+def test_digest_file_rejects_non_regular_and_read_errors(tmp_path, monkeypatch) -> None:
+    from selfheal_poc.evidence import digest_file
+
+    fifo = tmp_path / "fifo"
+    os.mkfifo(fifo)
+    assert digest_file(fifo) is None
+    assert digest_file(tmp_path) is None
+
+    real = tmp_path / "real.txt"
+    real.write_text("x", encoding="utf-8")
+
+    def boom(*args, **kwargs):
+        raise OSError("injected read error")
+
+    monkeypatch.setattr(os, "read", boom)
+    assert digest_file(real) is None
 
 
 def test_unbound_approval_cannot_ship(tmp_path) -> None:
@@ -517,6 +545,18 @@ def test_mask_redacts_structured_secrets() -> None:
     assert masked.count("<secret>") >= 5
 
 
+def test_mask_redacts_sk_escaped_json_and_pem() -> None:
+    text = (
+        '{"password": "abc\\"DEF"} '
+        "sk-proj-abcdefghijklmnop sk-ant-abcdefghijklmnop "
+        "AKIAABCDEFGHIJKLMNOP "
+        "-----BEGIN PRIVATE KEY-----\nMIIBVwCAQ\n-----END PRIVATE KEY-----"
+    )
+    masked = mask(text)
+    for secret in ("abc", "DEF", "sk-proj", "sk-ant", "AKIA", "MIIBVw"):
+        assert secret not in masked
+
+
 # --------------------------------------------------------------------- I-01
 def test_i01_resolved_incident_is_reopened_or_new() -> None:
     store = IncidentStore()
@@ -559,6 +599,11 @@ def test_old_incident_migration_backfills_summary(tmp_path) -> None:
     assert store.get("inc-1").summary == ""
     assert store.candidates("orders")[0].summary == ""
     assert store.by_fingerprint("orders", "fp") == "inc-1"
+    assert store.con.execute("SELECT summary FROM incidents WHERE id = 'inc-1'").fetchone() == ("",)
+    assert store.con.execute(
+        "SELECT incident_id, pipeline, source FROM incident_fingerprint WHERE fingerprint = 'fp'"
+    ).fetchall() == [("inc-1", "orders", "primary")]
+    assert store.open("orders", "code_bug", "fp2") == "inc-2"
 
 
 def test_fingerprint_owner_is_unique_and_open() -> None:
@@ -618,6 +663,38 @@ def test_i05_storm_keeps_unrelated_failures_separate() -> None:
         route(Failure("orders", f"later unrelated failure token-{suffix}"), store, jev)
     assert store.count_open("orders") == 6
     assert store.storm_event_count(sixth.incident_id) == 95
+
+
+def test_storm_attach_rolls_back_on_child_failure() -> None:
+    class BoomConnection:
+        def __init__(self, con):
+            self._con = con
+
+        def execute(self, sql, *args, **kwargs):
+            if "INSERT INTO storm_event" in sql:
+                raise RuntimeError("injected storm failure")
+            return self._con.execute(sql, *args, **kwargs)
+
+        def __getattr__(self, name):
+            return getattr(self._con, name)
+
+    store = IncidentStore()
+    for i in range(5):
+        store.open("orders", "code_bug", f"fp{i}")
+
+    real = store.con
+    store.con = BoomConnection(real)  # type: ignore[assignment]
+    try:
+        with pytest.raises(RuntimeError):
+            store.storm_attach("orders", "fp-storm", "masked")
+    finally:
+        store.con = real
+
+    assert store.count_open("orders") == 5
+    event_row = real.execute("SELECT count(*) FROM storm_event").fetchone()
+    storm_row = real.execute("SELECT count(*) FROM incidents WHERE storm = TRUE").fetchone()
+    assert event_row is not None and event_row[0] == 0
+    assert storm_row is not None and storm_row[0] == 0
 
 
 # --------------------------------------------------------------------- I-06
@@ -762,18 +839,26 @@ def test_r02_verify_bounds_memory(tmp_path) -> None:
 
 # --------------------------------------------------------------------- S-01
 def test_strict_refuses_without_a_backend(monkeypatch, tmp_path) -> None:
+    import selfheal_poc.orchestrator as orchestrator_module
     import selfheal_poc.sandbox as sandbox_module
 
     monkeypatch.setattr(sandbox_module, "_CACHED", sandbox_module.NoSandbox())
     calls: list[int] = []
+    verify_calls: list[tuple] = []
 
     def factory(attempt: int):
         calls.append(attempt)
         return benign()
 
+    def fake_verify(*args, **kwargs):
+        verify_calls.append(args)
+        return 0, ""
+
+    monkeypatch.setattr(orchestrator_module, "run_verify", fake_verify)
     with pytest.raises(sandbox_module.SandboxUnavailable):
         run_scenario("strict-no-backend", factory, RuleJudge(), sandbox_mode="strict", workroot=str(tmp_path))
     assert calls == [], "strict mode executed the candidate before refusing"
+    assert verify_calls == [], "strict mode ran a verify process before refusing"
 
 
 def test_demo_is_explicit_and_marked(monkeypatch, tmp_path) -> None:

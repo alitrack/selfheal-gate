@@ -109,7 +109,7 @@ def _expect(r: ScenarioResult) -> tuple[bool, str]:
 
 def main() -> int:
     parser = argparse.ArgumentParser(description="Run the six PoC scenarios.")
-    parser.add_argument("--demo", action="store_true", help="explicitly run without OS isolation")
+    parser.add_argument("--demo", action="store_true", help="allow running without OS isolation (demo)")
     parser.add_argument("--llm", action="store_true", help="optional live LLM smoke")
     args = parser.parse_args()
     mode = "demo" if args.demo else "strict"

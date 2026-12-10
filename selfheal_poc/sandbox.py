@@ -83,9 +83,10 @@ class BwrapSandbox(Sandbox):
 
 def _bwrap_args(repo_root: str, workdir: str) -> list[str]:
     args = [
-        "bwrap",
+        shutil.which("bwrap") or "bwrap",
         "--die-with-parent",
         "--new-session",
+        "--unshare-user",
         "--unshare-net",
         "--unshare-pid",
         "--unshare-ipc",

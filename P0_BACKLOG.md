@@ -7,8 +7,8 @@
 
 ## How to use this ledger
 
-1. Pick one batch. Run `python -m pytest -q`: after the second review remediation
-   the baseline is **73 passed, 0 xfailed** (Phase 0 was 26/20).
+1. Pick one batch. Run `python -m pytest -q`: after the third review hardening
+   the baseline is **77 passed, 0 xfailed** (Phase 0 was 26/20).
 2. Implement the smallest fix. The batch's tests must flip from `xfail` to
    `XPASS`.
 3. Remove the corresponding `xfail` markers in the same commit. `strict=True`

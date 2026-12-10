@@ -216,6 +216,35 @@ Residual: dedicated uid/cgroup, multi-process concurrent storm/alias/budget
 writers, an output-checker stdout byte cap, a strict CI job on a runner that
 allows user namespaces, and a real SQL parser.
 
+## Update — third review hardening
+
+The third review of `e8f7868` returned NO-GO with no P0 and four P1s: the
+candidate inherited the parent's stdin; `digest_file` checked `lstat` before
+opening (TOCTOU) and had no read-time cap; `sk-proj-…`/`sk-ant-…` and
+JSON-escaped secrets leaked; migration/storm rollback tests did not distinguish
+a real fix from an unrelated failure.
+
+Fixed:
+
+- `run_verify` sets `stdin=DEVNULL`; the bwrap test now proves the candidate
+  reaches a sentinel and fails specifically on `/etc/passwd`; the strict test
+  also asserts `run_verify` was never called.
+- `digest_file` uses `open(O_NOFOLLOW|O_NONBLOCK)` → `fstat` → regular/size
+  check → capped read; tests cover symlink, FIFO, directory, read error and
+  size cap.
+- Secret scrubber covers `sk-proj-…`/`sk-ant-…`, JSON-escaped strings, PEM,
+  `AKIA…`; structured tests assert the values are gone.
+- `storm_attach` has a fault-injection rollback test; the old-DB test queries
+  the raw `summary` and alias rows and verifies `setval` makes the next id
+  `inc-2`; `_migrate` runs in a transaction and creates/sets the sequence.
+- bwrap uses the absolute binary path and `--unshare-user`; the evidence
+  digest rejects NaN/Infinity; the verify log reads the full 8 MB window.
+
+Result: **77 passed** (strict bwrap); explicit demo: **75 passed, 2 skipped**.
+Residual: dedicated uid/cgroup, multi-process concurrent storm/alias/budget
+writers, a strict CI job on a runner that allows user namespaces, and a real
+SQL parser.
+
 ## Caveats
 
 - The live gateway is the author's Mac decision gateway (Clef-flash); it is

@@ -58,11 +58,11 @@ _SECRET = re.compile(
     r"authorization\s*:\s*(?:bearer|basic)\s+\S+|"
     r"bearer\s+\S+|"
     r"[\"']?(?:api[_-]?key|access[_-]?token|refresh[_-]?token|client[_-]?secret|"
-    r"password|secret|token)[\"']?\s*[:=]\s*(?:[\"'][^\"']*[\"']|\S+)|"
-    r"[\"']?passphrase[\"']?\s*[:=]\s*(?:[\"'][^\"']*[\"']|[^\n,;]+)|"
+    r"password|secret|token)[\"']?\s*[:=]\s*(?:\"(?:\\.|[^\"\\])*\"|'(?:\\.|[^'\\])*'|\S+)|"
+    r"[\"']?passphrase[\"']?\s*[:=]\s*(?:\"(?:\\.|[^\"\\])*\"|'(?:\\.|[^'\\])*'|[^\n,;]+)|"
     r"-----BEGIN [A-Z ]*PRIVATE KEY-----.*?-----END [A-Z ]*PRIVATE KEY-----|"
     r"AKIA[0-9A-Z]{16}|"
-    r"sk-[A-Za-z0-9]{16,}"
+    r"sk-[A-Za-z0-9_-]{16,}"
     r")",
     re.S,
 )
@@ -176,36 +176,47 @@ class IncidentStore:
         )
 
     def _migrate(self) -> None:
-        """Upgrade tables created by an older PoC version."""
-        incident_cols = {row[1] for row in self.con.execute("PRAGMA table_info('incidents')").fetchall()}
-        if "summary" not in incident_cols:
-            self.con.execute("ALTER TABLE incidents ADD COLUMN summary VARCHAR")
-        self.con.execute("UPDATE incidents SET summary = '' WHERE summary IS NULL")
+        """Upgrade tables created by an older PoC version, atomically."""
+        with self._tx():
+            incident_cols = {
+                row[1] for row in self.con.execute("PRAGMA table_info('incidents')").fetchall()
+            }
+            if "summary" not in incident_cols:
+                self.con.execute("ALTER TABLE incidents ADD COLUMN summary VARCHAR")
+            self.con.execute("UPDATE incidents SET summary = '' WHERE summary IS NULL")
 
-        alias_cols = {
-            row[1] for row in self.con.execute("PRAGMA table_info('incident_fingerprint')").fetchall()
-        }
-        if "pipeline" not in alias_cols:
-            self.con.execute("ALTER TABLE incident_fingerprint ADD COLUMN pipeline VARCHAR")
-        self.con.execute(
-            "UPDATE incident_fingerprint a SET pipeline = ("
-            "SELECT i.pipeline FROM incidents i WHERE i.id = a.incident_id"
-            ") WHERE pipeline IS NULL"
-        )
-        self.con.execute(
-            "INSERT INTO incident_fingerprint (incident_id, fingerprint, pipeline, source, created_at) "
-            "SELECT i.id, i.fingerprint, i.pipeline, 'primary', i.opened_at FROM incidents i "
-            "WHERE NOT EXISTS (SELECT 1 FROM incident_fingerprint a "
-            "WHERE a.incident_id = i.id AND a.fingerprint = i.fingerprint)"
-        )
-        self.con.execute(
-            "DELETE FROM incident_fingerprint WHERE rowid NOT IN ("
-            "SELECT max(rowid) FROM incident_fingerprint GROUP BY pipeline, fingerprint)"
-        )
-        self.con.execute(
-            "CREATE UNIQUE INDEX IF NOT EXISTS incident_fingerprint_owner "
-            "ON incident_fingerprint (pipeline, fingerprint)"
-        )
+            alias_cols = {
+                row[1] for row in self.con.execute("PRAGMA table_info('incident_fingerprint')").fetchall()
+            }
+            if "pipeline" not in alias_cols:
+                self.con.execute("ALTER TABLE incident_fingerprint ADD COLUMN pipeline VARCHAR")
+            self.con.execute(
+                "UPDATE incident_fingerprint a SET pipeline = ("
+                "SELECT i.pipeline FROM incidents i WHERE i.id = a.incident_id"
+                ") WHERE pipeline IS NULL"
+            )
+            self.con.execute(
+                "INSERT INTO incident_fingerprint (incident_id, fingerprint, pipeline, source, created_at) "
+                "SELECT i.id, i.fingerprint, i.pipeline, 'primary', i.opened_at FROM incidents i "
+                "WHERE NOT EXISTS (SELECT 1 FROM incident_fingerprint a "
+                "WHERE a.incident_id = i.id AND a.fingerprint = i.fingerprint)"
+            )
+            self.con.execute(
+                "DELETE FROM incident_fingerprint WHERE rowid NOT IN ("
+                "SELECT max(rowid) FROM incident_fingerprint GROUP BY pipeline, fingerprint)"
+            )
+            self.con.execute(
+                "CREATE UNIQUE INDEX IF NOT EXISTS incident_fingerprint_owner "
+                "ON incident_fingerprint (pipeline, fingerprint)"
+            )
+
+            self.con.execute("CREATE SEQUENCE IF NOT EXISTS incident_seq START 1")
+            row = self.con.execute(
+                "SELECT max(TRY_CAST(regexp_extract(id, '([0-9]+)$', 1) AS INTEGER)) FROM incidents"
+            ).fetchone()
+            max_id = int(row[0]) if row and row[0] is not None else 0
+            if max_id > 0:
+                self.con.execute("SELECT setval('incident_seq', ?, true)", [max_id])
 
     @contextmanager
     def _tx(self):

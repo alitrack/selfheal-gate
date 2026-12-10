@@ -107,7 +107,7 @@ class EvidenceBundle:
 
     def digest(self) -> str:
         """Canonical identity of the complete structured evidence."""
-        return digest_text(json.dumps(asdict(self), sort_keys=True, default=str))
+        return digest_text(json.dumps(asdict(self), sort_keys=True, allow_nan=False))
 
     def added_lines(self) -> str:
         return added_lines(self.diff)
@@ -178,24 +178,30 @@ def added_lines(diff: str) -> str:
 
 
 def digest_file(path: str | Path, max_bytes: int = 8 << 20) -> Artifact | None:
-    """Hash a regular file without following symlinks or reading huge files."""
+    """Hash a regular file without following symlinks or reading past a cap."""
     candidate = Path(path)
     try:
-        info = os.lstat(candidate)
+        fd = os.open(candidate, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
     except OSError:
         return None
-    if not stat.S_ISREG(info.st_mode) or info.st_size > max_bytes:
-        return None
-    hasher = hashlib.sha256()
-    size = 0
     try:
-        fd = os.open(candidate, os.O_RDONLY | os.O_NOFOLLOW)
-        with os.fdopen(fd, "rb") as handle:
-            for chunk in iter(lambda: handle.read(1 << 20), b""):
-                hasher.update(chunk)
-                size += len(chunk)
+        info = os.fstat(fd)
+        if not stat.S_ISREG(info.st_mode) or info.st_size > max_bytes:
+            return None
+        hasher = hashlib.sha256()
+        size = 0
+        while True:
+            chunk = os.read(fd, 1 << 20)
+            if not chunk:
+                break
+            size += len(chunk)
+            if size > max_bytes:
+                return None
+            hasher.update(chunk)
     except OSError:
         return None
+    finally:
+        os.close(fd)
     return Artifact(path=candidate.name, sha256="sha256:" + hasher.hexdigest(), bytes=size)
 
 

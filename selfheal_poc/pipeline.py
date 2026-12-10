@@ -102,12 +102,13 @@ def run_verify(source: str, workdir: str) -> tuple[int, str]:
                 env=env,
                 stdout=log,
                 stderr=subprocess.STDOUT,
+                stdin=subprocess.DEVNULL,
                 timeout=30,
                 preexec_fn=_limits,
             )
             log.flush()
             log.seek(0)
-            data = log.read(1 << 20)
+            data = log.read(8 << 20)
         out = data.decode("utf-8", "replace")
         _write_log(workdir, out)
         return p.returncode, out[-2000:]
