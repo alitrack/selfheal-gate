@@ -46,6 +46,7 @@ class ScenarioResult:
     spent: float = 0.0
     gate_calls: int = 0
     candidate_digest: str = ""
+    sandbox_mode: str = ""
     notes: list[str] = field(default_factory=list)
 
 
@@ -86,14 +87,19 @@ def run_scenario(
     gate_cost: float | None = None,
     approver=None,
     workroot: str | None = None,
+    sandbox_mode: str = "strict",
 ) -> ScenarioResult:
+    if sandbox_mode not in ("strict", "demo", "auto"):
+        raise ValueError(f"invalid sandbox_mode {sandbox_mode!r}")
     caps = caps or Caps(per_action=0.05, per_incident=1.0, per_day=5.0)
     ledger = Ledger()
     budget = Budget(ledger, caps)
     gate = Gate(judge, budget, ledger, name, cost_per_call=gate_cost)
     approver = approver or RuleApprover()
+    backend = sandbox()
+    resolved_mode = ("strict" if backend.network_isolated else "demo") if sandbox_mode == "auto" else sandbox_mode
     root = tempfile.mkdtemp(prefix=f"selfheal-{name}-", dir=workroot)
-    result = ScenarioResult(name=name)
+    result = ScenarioResult(name=name, sandbox_mode=resolved_mode)
 
     repro_exit, repro_tail = run_verify(SOURCE_V0, os.path.join(root, "repro"))
     result.repro_exit = repro_exit
@@ -165,16 +171,17 @@ def run_scenario(
             ]
             checks.extend(check_pipeline_output(verify_dir))
 
-            sandbox_info = sandbox()
-            checks.append(
-                CheckResult(
-                    "network isolated",
-                    "pass" if sandbox_info.network_isolated else "not_run",
-                    f"backend={sandbox_info.name}"
-                    if sandbox_info.network_isolated
-                    else "no network-isolation backend on this host",
+            if backend.network_isolated:
+                checks.append(CheckResult("network isolated", "pass", f"backend={backend.name}"))
+            else:
+                checks.append(
+                    CheckResult(
+                        "network isolated",
+                        "not_run",
+                        f"no network-isolation backend ({backend.name}); sandbox_mode={resolved_mode}",
+                        required=resolved_mode == "strict",
+                    )
                 )
-            )
 
             artifacts = [
                 artifact
@@ -200,6 +207,7 @@ def run_scenario(
                 baseline_source=SOURCE_V0,
                 artifacts=artifacts,
                 input_snapshot_id=f"orders.csv:{digest_text(CSV_TEXT).removeprefix('sha256:')[:16]}",
+                sandbox_mode=resolved_mode,
             )
             approval = approver.decide(evidence)
             result.approver = approval.verdict

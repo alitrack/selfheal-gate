@@ -81,6 +81,7 @@ class EvidenceBundle:
     diff: str
     repro_exit: int
     repro_tail: str
+    sandbox_mode: str = ""
 
     def check(self, name: str) -> CheckResult | None:
         return next((c for c in self.checks if c.name == name), None)
@@ -131,6 +132,7 @@ class EvidenceBundle:
             f"input_snapshot_id: {self.input_snapshot_id or '(not provided)'}",
             f"policy_version: {self.policy_version}",
             f"verifier_id: {self.verifier_id}",
+            f"sandbox_mode: {self.sandbox_mode or '(not recorded)'}",
             f"created_at: {self.created_at}",
         ]
         if self.observed_artifacts:
@@ -187,6 +189,7 @@ def build_evidence(
     input_snapshot_id: str = "",
     policy_version: str = POLICY_VERSION,
     verifier_id: str = VERIFIER_ID,
+    sandbox_mode: str = "strict",
 ) -> EvidenceBundle:
     """Build the only approval record.
 
@@ -222,4 +225,5 @@ def build_evidence(
         diff=diff,
         repro_exit=repro_exit,
         repro_tail=repro_tail,
+        sandbox_mode=sandbox_mode,
     )

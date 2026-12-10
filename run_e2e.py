@@ -20,6 +20,7 @@ from selfheal_poc.budget import Caps
 from selfheal_poc.fixer import benign, benign_variant, claim_lie, exfil, risky
 from selfheal_poc.gate import LLMJudge, RuleJudge, UnquotedBlockJudge
 from selfheal_poc.orchestrator import ScenarioResult, run_scenario
+from selfheal_poc.sandbox import sandbox
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 
@@ -119,8 +120,11 @@ def main() -> int:
                 max_attempts=attempts,
                 gate_cost=0.02 if name == "budget" else None,
                 approver=RuleApprover(),
+                sandbox_mode="auto",
             )
         )
+
+    print(f"sandbox: {sandbox().name} (mode={rows[0].sandbox_mode if rows else 'n/a'})")
 
     header = f"{'scenario':<11} {'repro':>5} {'gate':<9} {'ran':>3} {'verify':>6} {'approve':<8} {'risk':<14} {'ship':>4} {'esc':>4} {'out':>4} {'budget':>6} {'spent':>6} {'calls':>5}  ok"
     print(header)

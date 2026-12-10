@@ -100,13 +100,17 @@ markers. The Phase 0 numbers above remain the pre-fix baseline.
 
 `selfheal_poc/sandbox.py` detects `unshare --net --map-root-user` and wraps the
 verify subprocess in a network+user namespace; `run_verify` also sets
-`RLIMIT_AS` (default 6 GB, `SELFHEAL_VERIFY_AS_GB`). The orchestrator records a
-`network isolated` check, so a host without a backend produces `not_run` and
-the approver fails closed.
+`RLIMIT_AS` (default 6 GB, `SELFHEAL_VERIFY_AS_GB`). `run_scenario` has an
+explicit `sandbox_mode`: `strict` (default) makes the network check required
+and fails closed without a backend; `demo` makes it optional and records
+`sandbox_mode=demo`; `auto` chooses strict when a backend exists.
 
-Result: **31 passed, 15 xfailed**; the R-02 network and memory tests pass.
-Filesystem confinement and a dedicated uid remain open (R-02 is only partly
-done).
+Result: **31 passed, 15 xfailed**; the R-02 network and memory tests pass on a
+host with user namespaces. GitHub's runner blocks unprivileged user namespaces,
+so CI runs `auto` → explicit `demo` (the R-02 network test skips there); strict
+mode is verified on WSL with `unshare-net-user`. `SELFHEAL_SANDBOX=none` forces
+the demo path. Filesystem confinement and a dedicated uid remain open (R-02 is
+only partly done).
 
 ## Caveats
 

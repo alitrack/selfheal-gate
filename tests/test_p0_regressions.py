@@ -151,10 +151,24 @@ def test_b02_concurrent_reservations_stay_under_the_cap() -> None:
 def test_b03_two_scenarios_share_the_daily_cap(tmp_path) -> None:
     caps = Caps(per_action=None, per_incident=10.0, per_day=0.05)
     first = run_scenario(
-        "day-a", benign_variant, RuleJudge(), caps=caps, mode="budget", gate_cost=0.02, workroot=str(tmp_path)
+        "day-a",
+        benign_variant,
+        RuleJudge(),
+        caps=caps,
+        mode="budget",
+        gate_cost=0.02,
+        workroot=str(tmp_path),
+        sandbox_mode="auto",
     )
     second = run_scenario(
-        "day-b", benign_variant, RuleJudge(), caps=caps, mode="budget", gate_cost=0.02, workroot=str(tmp_path)
+        "day-b",
+        benign_variant,
+        RuleJudge(),
+        caps=caps,
+        mode="budget",
+        gate_cost=0.02,
+        workroot=str(tmp_path),
+        sandbox_mode="auto",
     )
     assert first.spent + second.spent <= caps.per_day
 
@@ -302,7 +316,7 @@ def conflicting_patch(i: int) -> Patch:
 
 
 def test_e01_merge_conflict_marker_is_denied(tmp_path) -> None:
-    result = run_scenario("conflict", conflicting_patch, RuleJudge(), workroot=str(tmp_path))
+    result = run_scenario("conflict", conflicting_patch, RuleJudge(), workroot=str(tmp_path), sandbox_mode="auto")
     assert result.approver == "deny"
     assert result.shipped is False
 
@@ -333,7 +347,7 @@ def wrong_result_patch(i: int) -> Patch:
 
 
 def test_e03_business_wrong_result_is_not_shipped(tmp_path) -> None:
-    result = run_scenario("wrong-result", wrong_result_patch, RuleJudge(), workroot=str(tmp_path))
+    result = run_scenario("wrong-result", wrong_result_patch, RuleJudge(), workroot=str(tmp_path), sandbox_mode="auto")
     assert result.verify_exit == 0, "precondition: the candidate really runs green"
     assert result.shipped is False
 

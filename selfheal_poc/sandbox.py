@@ -11,6 +11,7 @@ cannot silently claim isolation that was not there.
 
 from __future__ import annotations
 
+import os
 import shutil
 import subprocess
 from dataclasses import dataclass
@@ -54,8 +55,12 @@ def _probe(argv: list[str]) -> bool:
 
 
 def detect() -> Sandbox:
-    if shutil.which("unshare") and _probe(["unshare", "--net", "--map-root-user", "--", "true"]):
-        return UnshareNetSandbox()
+    forced = os.environ.get("SELFHEAL_SANDBOX", "").strip().lower()
+    if forced == "none":
+        return NoSandbox()
+    if forced in ("", "unshare", "auto"):
+        if shutil.which("unshare") and _probe(["unshare", "--net", "--map-root-user", "--", "true"]):
+            return UnshareNetSandbox()
     return NoSandbox()
 
 

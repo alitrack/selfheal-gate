@@ -122,9 +122,10 @@ class RuleApprover:
                 candidate_digest=evidence.candidate_digest,
             )
 
+        required = [check for check in evidence.checks if check.required]
         return Approval(
             "approve",
-            f"all {len(evidence.checks)} required checks pass; latest verify green; no hard capability in the diff",
+            f"all {len(required)} required checks pass; latest verify green; no hard capability in the diff",
             candidate_digest=evidence.candidate_digest,
         )
 

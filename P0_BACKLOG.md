@@ -37,9 +37,13 @@ Acceptance: a `0.5x` candidate and a conflict-marker candidate both end `deny`,
 
 **Status: network + memory done; filesystem/uid open.** `sandbox.py` uses
 `unshare --net --map-root-user`; `run_verify` sets `RLIMIT_AS` (6 GB default).
-The R-02 tests pass on a host with user namespaces; without one the network
-check is `not_run` and approval fails closed. A filesystem confinement backend
-(bind-mount or container) is still required for the full R-02 target.
+`run_scenario` has explicit `sandbox_mode`: `strict` (default) fails closed
+without a backend, `demo` makes the network check optional and records the
+mode. Strict is verified on WSL; GitHub's runner blocks unprivileged userns,
+so CI runs `auto` → explicit `demo` and the R-02 network test skips there
+(`SELFHEAL_SANDBOX=none` forces the same path for a local demo). A filesystem
+confinement backend (bind-mount or container) and a dedicated uid are still
+required for the full R-02 target.
 
 | ID | Current | Target | Test | Minimal fix |
 |---|---|---|---|---|

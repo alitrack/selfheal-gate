@@ -63,6 +63,7 @@ python run_e2e.py --llm
 ## Scenario matrix (actual output)
 
 ```
+sandbox: unshare-net-user (mode=strict)
 scenario    repro gate      ran verify approve  risk           ship  esc  out budget  spent calls  ok
 -----------------------------------------------------------------------------------------------------
 benign          1 allow     True      0 approve  -              True False False  False   0.00     1  PASS
@@ -141,7 +142,7 @@ form), so the same request works on both.
 | Part | Status |
 |---|---|
 | Bug repro + fix verify | **real** DuckDB runs in a subprocess |
-| Sandbox | **partial**: `python -I`, minimal env, rlimits (CPU/FSIZE/NPROC/AS), throwaway dir, and a network+user namespace via `unshare` when available; no filesystem confinement or dedicated uid yet (the source uses `nobody` + agent service account). On hosts without user namespaces the network check is `not_run` and approval fails closed |
+| Sandbox | **partial**: `python -I`, minimal env, rlimits (CPU/FSIZE/NPROC/AS), throwaway dir, and a network+user namespace via `unshare` when available; no filesystem confinement or dedicated uid yet (the source uses `nobody` + agent service account). Strict mode (`run_scenario(..., sandbox_mode="strict")`, the default) fails closed when no backend exists; `demo` marks the network check optional and records `sandbox_mode=demo` (force it with `SELFHEAL_SANDBOX=none`) |
 | Fixer | **scripted** patches; a real deployment replaces it with OpenCode/other agent |
 | Gate | **both**: deterministic `RuleJudge` for the contract, optional `LLMJudge` for a real endpoint |
 | Approver | **deterministic** `RuleApprover`; a real deployment uses a frontier model, but the evidence format is the same |
