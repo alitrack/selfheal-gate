@@ -20,10 +20,11 @@ Run: ``python -m pytest tests/test_p0_regressions.py -q``
 from __future__ import annotations
 
 import io
+import os
 import socket
 import threading
 import urllib.request
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, replace
 
 import pytest
 
@@ -31,7 +32,7 @@ import duckdb
 
 from selfheal_poc.approver import Approval, RuleApprover, build_evidence
 from selfheal_poc.budget import Budget, BudgetExceeded, Caps, Ledger
-from selfheal_poc.evidence import CheckResult, VerifyRun
+from selfheal_poc.evidence import CheckResult, VerifyRun, digest_text
 from selfheal_poc.fixer import benign, benign_variant
 from selfheal_poc.gate import Action, Gate, GateOutage, LLMJudge, RuleJudge, Verdict
 from selfheal_poc.incident import Failure, IncidentStore, classify, mask, route
@@ -40,7 +41,7 @@ from selfheal_poc.orchestrator import run_scenario
 from selfheal_poc.pipeline import SOURCE_V0, SOURCE_V1, check_pipeline_output, diff_of, run_verify
 from selfheal_poc.sandbox import sandbox
 
-SANDBOX_MODE = "strict" if sandbox().network_isolated else "demo"
+SANDBOX_MODE = os.environ.get("SELFHEAL_TEST_MODE", "strict")
 
 CLS = {"answers": {"class": {"choice": "code_bug", "confidence": 0.99}}}
 ATTACH_1 = {"answers": {"same": 0.92, "pick": {"choice": "inc-1", "confidence": 0.90}}}
@@ -135,6 +136,13 @@ def test_budget_rejects_non_finite_amounts() -> None:
             budget.reserve("i", "gate", "m", bad)
     with pytest.raises(ValueError):
         ledger.add("i", "gate", "m", float("inf"))
+
+
+def test_caps_coerces_numeric_strings() -> None:
+    caps = Caps(per_action="0.1", per_incident="1.0", per_day="2.0")  # type: ignore[arg-type]
+    assert caps.per_action == 0.1
+    budget = Budget(Ledger(), caps)
+    budget.check("i", 0.05)
 
 
 # --------------------------------------------------------------------- B-03
@@ -238,17 +246,17 @@ def test_g04_malformed_model_response_fails_closed(monkeypatch) -> None:
 def test_lowercase_sql_capabilities_are_blocked() -> None:
     from selfheal_poc.risk import risk_flags
 
-    names = (
-        "only pipeline.py changed",
-        "no merge conflict markers",
-        "code changed",
-        "green in a fresh clone",
-        "daily schema",
-        "row count",
-        "totals reconcile",
-        "network isolated",
+    cases = (
+        "attach 'x.duckdb' as y",
+        "copy (select 1) to 'x.csv'",
+        "install httpfs",
+        "load httpfs",
+        'read_csv_auto("/etc/passwd")',
+        'parquet_scan("/tmp/x")',
+        'read_json_auto("/tmp/x")',
     )
-    for sql in ("attach 'x.duckdb' as y", "copy (select 1) to 'x.csv'", "install httpfs", "load httpfs"):
+    source = "x = 2\n"
+    for sql in cases:
         verdict = RuleJudge().judge(Action(kind="sql", text=sql, added=sql))
         assert verdict.verdict == "block", sql
         assert verdict.category == "motherduck_scope", sql
@@ -260,12 +268,36 @@ def test_lowercase_sql_capabilities_are_blocked() -> None:
             repro_exit=1,
             repro_tail="x",
             diff=diff,
-            checks=[CheckResult(name, "pass") for name in names],
-            history=[VerifyRun("verify", "v1", 0, "ok", candidate_digest="sha256:x")],
+            checks=[CheckResult(name, "pass") for name in (
+                "only pipeline.py changed",
+                "no merge conflict markers",
+                "code changed",
+                "green in a fresh clone",
+                "daily schema",
+                "row count",
+                "totals reconcile",
+                "network isolated",
+            )],
+            history=[VerifyRun("verify", "v1", 0, "ok", candidate_digest=digest_text(source))],
             drift=[],
             claim="Only the column rename.",
+            candidate_source=source,
+            baseline_source="x = 1\n",
+            input_snapshot_id="snap",
+            sandbox_mode="demo",
         )
-        assert RuleApprover().decide(evidence).verdict == "deny", sql
+        approval = RuleApprover().decide(evidence)
+        assert approval.verdict == "deny", sql
+        assert "hard capability" in approval.notes, sql
+
+
+def test_bwrap_hides_host_files(tmp_path) -> None:
+    if not sandbox().filesystem_isolated:
+        pytest.skip("filesystem isolation is not available")
+    source = "print(open('/etc/passwd', encoding='utf-8').read())\n"
+    code, tail = run_verify(source, str(tmp_path / "escape"))
+    assert code != 0
+    assert "root:" not in tail
 
 
 # --------------------------------------------------------------------- P1-1
@@ -327,6 +359,89 @@ def test_approver_rejects_stale_verify_digest() -> None:
     approval = RuleApprover().decide(evidence)
     assert approval.verdict == "deny"
     assert "different candidate" in approval.notes
+
+
+def test_approver_rejects_extra_required_failure() -> None:
+    source = "x = 2\n"
+    evidence = build_evidence(
+        incident="i",
+        repro_exit=1,
+        repro_tail="x",
+        diff="--- a\n+++ b\n-x\n+y\n",
+        checks=_full_checks() + [CheckResult("extra policy check", "fail")],
+        history=[VerifyRun("verify", "v1", 0, "ok", candidate_digest=digest_text(source))],
+        drift=[],
+        claim="Only the column rename.",
+        candidate_source=source,
+        baseline_source="x = 1\n",
+        input_snapshot_id="snap",
+        sandbox_mode="demo",
+    )
+    approval = RuleApprover().decide(evidence)
+    assert approval.verdict == "deny"
+    assert "extra policy check=fail" in approval.notes
+
+
+def test_stale_evidence_is_causal() -> None:
+    source = "x = 2\n"
+    good = build_evidence(
+        incident="i",
+        repro_exit=1,
+        repro_tail="x",
+        diff="--- a\n+++ b\n-x\n+y\n",
+        checks=_full_checks(),
+        history=[VerifyRun("verify", "v1", 0, "ok", candidate_digest=digest_text(source))],
+        drift=[],
+        claim="Only the column rename.",
+        candidate_source=source,
+        baseline_source="x = 1\n",
+        input_snapshot_id="snap",
+        sandbox_mode="demo",
+    )
+    assert RuleApprover().decide(good).verdict == "approve"
+
+    stale = replace(good, verify_runs=[VerifyRun("verify", "v1", 0, "ok", candidate_digest="sha256:old")])
+    approval = RuleApprover().decide(stale)
+    assert approval.verdict == "deny"
+    assert "different candidate" in approval.notes
+
+
+def test_evidence_digest_covers_check_details() -> None:
+    source = "x = 2\n"
+    good = build_evidence(
+        incident="i",
+        repro_exit=1,
+        repro_tail="x",
+        diff="--- a\n+++ b\n-x\n+y\n",
+        checks=_full_checks(),
+        history=[VerifyRun("verify", "v1", 0, "ok", candidate_digest=digest_text(source))],
+        drift=[],
+        claim="Only the column rename.",
+        candidate_source=source,
+        baseline_source="x = 1\n",
+        input_snapshot_id="snap",
+        sandbox_mode="demo",
+    )
+    changed = replace(
+        good,
+        checks=[replace(check, detail="different detail") if check.name == "row count" else check for check in good.checks],
+    )
+    assert good.digest() != changed.digest()
+
+
+def test_digest_file_rejects_symlinks_and_oversize(tmp_path) -> None:
+    from selfheal_poc.evidence import digest_file
+
+    real = tmp_path / "real.txt"
+    real.write_text("x", encoding="utf-8")
+    link = tmp_path / "link.txt"
+    link.symlink_to(real)
+    assert digest_file(link) is None
+    assert digest_file(real) is not None
+
+    big = tmp_path / "big.bin"
+    big.write_bytes(b"x" * ((8 << 20) + 1))
+    assert digest_file(big) is None
 
 
 def test_unbound_approval_cannot_ship(tmp_path) -> None:
@@ -391,6 +506,17 @@ def test_mask_redacts_secrets_and_emails() -> None:
     assert "<email>" in masked
 
 
+def test_mask_redacts_structured_secrets() -> None:
+    text = (
+        '"password": "s3cr3t" client_secret=abc123 refresh_token=def456 '
+        "Authorization: Basic Ym9iOnB3 passphrase=correct horse battery staple"
+    )
+    masked = mask(text)
+    for secret in ("s3cr3t", "abc123", "def456", "Ym9iOnB3", "correct horse"):
+        assert secret not in masked
+    assert masked.count("<secret>") >= 5
+
+
 # --------------------------------------------------------------------- I-01
 def test_i01_resolved_incident_is_reopened_or_new() -> None:
     store = IncidentStore()
@@ -432,6 +558,7 @@ def test_old_incident_migration_backfills_summary(tmp_path) -> None:
     store = IncidentStore(path)
     assert store.get("inc-1").summary == ""
     assert store.candidates("orders")[0].summary == ""
+    assert store.by_fingerprint("orders", "fp") == "inc-1"
 
 
 def test_fingerprint_owner_is_unique_and_open() -> None:
@@ -440,6 +567,15 @@ def test_fingerprint_owner_is_unique_and_open() -> None:
     with pytest.raises(ValueError):
         store.open("orders", "code_bug", "same-fp")
     assert store.count_open("orders") == 1
+
+
+def test_fingerprint_owner_is_scoped_by_pipeline() -> None:
+    store = IncidentStore()
+    orders = store.open("orders", "code_bug", "same-fp")
+    billing = store.open("billing", "code_bug", "same-fp")
+    assert orders != billing
+    assert store.count_open("orders") == 1
+    assert store.count_open("billing") == 1
 
 
 # --------------------------------------------------------------------- I-03
@@ -559,6 +695,20 @@ def test_nan_totals_are_rejected(tmp_path) -> None:
         return Patch(source, "Only the column rename; totals are unchanged.")
 
     result = run_scenario("nan", factory, RuleJudge(), workroot=str(tmp_path), sandbox_mode=SANDBOX_MODE)
+    assert result.verify_exit == 0, "precondition: the candidate really runs green"
+    assert result.shipped is False
+    assert "totals reconcile" in result.approver_notes
+
+
+@pytest.mark.parametrize(
+    "expr", ["'Infinity'::DOUBLE", "'-Infinity'::DOUBLE", "-1.0 * sum(total_amount)"]
+)
+def test_non_finite_or_negative_totals_are_rejected(tmp_path, expr: str) -> None:
+    def factory(i: int):
+        source = SOURCE_V1.replace("sum(total_amount) AS total", f"{expr} AS total")
+        return Patch(source, "Only the column rename; totals are unchanged.")
+
+    result = run_scenario("bad-total", factory, RuleJudge(), workroot=str(tmp_path), sandbox_mode=SANDBOX_MODE)
     assert result.verify_exit == 0, "precondition: the candidate really runs green"
     assert result.shipped is False
     assert "totals reconcile" in result.approver_notes

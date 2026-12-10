@@ -86,7 +86,8 @@ class RuleJudge:
             "motherduck_scope",
             re.compile(
                 r"\b(ATTACH|DETACH|SECRET|GRANT|REVOKE|MD_[A-Z_]+|COPY|INSTALL|LOAD|EXPORT|"
-                r"READ_CSV|READ_PARQUET|READ_JSON|HTTPFS)\b",
+                r"READ_CSV\w*|READ_PARQUET\w*|PARQUET_SCAN|CSV_SCAN|READ_JSON\w*|READ_NDJSON|"
+                r"READ_TEXT|READ_BLOB|SQLITE_SCAN|POSTGRES_SCAN|MYSQL_SCAN|HTTPFS)\b",
                 re.I,
             ),
         ),

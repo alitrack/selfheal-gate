@@ -7,8 +7,8 @@
 
 ## How to use this ledger
 
-1. Pick one batch. Run `python -m pytest -q`: after the review remediation the
-   baseline is **62 passed, 0 xfailed** (Phase 0 was 26/20).
+1. Pick one batch. Run `python -m pytest -q`: after the second review remediation
+   the baseline is **73 passed, 0 xfailed** (Phase 0 was 26/20).
 2. Implement the smallest fix. The batch's tests must flip from `xfail` to
    `XPASS`.
 3. Remove the corresponding `xfail` markers in the same commit. `strict=True`
@@ -35,14 +35,16 @@ Acceptance: a `0.5x` candidate and a conflict-marker candidate both end `deny`,
 
 ### Batch 2 — execution isolation (R-02)
 
-**Status: network + memory done; filesystem/uid open.** `sandbox.py` uses
-`unshare --net --map-root-user`; `run_verify` sets `RLIMIT_AS` (6 GB default).
-Strict mode now refuses to execute the candidate when no backend exists;
-`demo` is an explicit opt-in and records the mode. GitHub's runner blocks
-unprivileged userns, so CI runs explicit demo and the R-02 network test skips
-there (`SELFHEAL_SANDBOX=none` forces the same path for a local demo). A
-filesystem confinement backend (bind-mount or container) and a dedicated uid
-are still required for the full R-02 target.
+**Status: bwrap filesystem+network done; dedicated uid/cgroup open.**
+`sandbox.py` prefers `bwrap`: a minimal read-only root exposes only `/usr`,
+runtime libs, the repo and the run's `/work`; network/PID/IPC/UTS namespaces,
+no capabilities, private `/tmp`. `run_verify` sets `RLIMIT_AS` (6 GB default).
+Strict mode requires **both** network and filesystem isolation and refuses
+before any candidate process; `demo` is an explicit opt-in and records the
+mode. `run_e2e.py` defaults to strict and requires `--demo`; GitHub's runner
+blocks unprivileged namespaces, so CI sets `SELFHEAL_SANDBOX=none` +
+`SELFHEAL_TEST_MODE=demo` and the R-02 network test skips there. A dedicated
+uid and cgroup cleanup remain open.
 
 | ID | Current | Target | Test | Minimal fix |
 |---|---|---|---|---|
@@ -74,13 +76,16 @@ re-judge path, and a malformed model response cannot escape as a raw exception.
 
 ### Batch 4 — incident router (I-01/I-02/I-03/I-04/I-05/I-06)
 
-**Status: partial.** `mask` keeps 3-digit status/error codes and redacts
-secrets/emails; `incident_fingerprint` stores merged aliases; `by_fingerprint`
-filters open statuses and `transition()` records changes; the storm cap opens
-one bounded group with child events; candidates carry a masked error summary;
-unclassifiable failures default to `unknown`. Open: the 3-digit mask is still a
-heuristic (a 3-digit row number is kept), and the router does not yet gate the
-fixer on `unknown`/`credentials`.
+**Status: partial — atomic storm group and pipeline-scoped aliases done.**
+`mask` keeps 3-digit status/error codes and redacts secrets/emails;
+`incident_fingerprint` stores merged aliases unique per `(pipeline,
+fingerprint)`; `by_fingerprint` filters open statuses and `transition()` records
+changes; `storm_attach` creates/reuses one bounded group, inserts the child
+event and updates the counter in one transaction; candidates carry a masked
+error summary; unclassifiable failures default to `unknown`. Open: multi-process
+concurrent storm/alias writers, the 3-digit mask heuristic (a 3-digit row
+number is kept), and the router does not yet gate the fixer on
+`unknown`/`credentials`.
 
 | ID | Current | Target | Test | Minimal fix |
 |---|---|---|---|---|

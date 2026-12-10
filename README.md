@@ -28,8 +28,9 @@ uv venv --python 3.12 .venv
 . .venv/bin/activate
 uv pip install duckdb pytest
 
-python -m pytest -q            # 62 tests
-python run_e2e.py              # six gate scenarios, exit 0 if all pass
+python -m pytest -q            # 73 tests
+python run_e2e.py              # six gate scenarios; strict (needs bwrap)
+python run_e2e.py --demo       # explicit demo if bwrap is unavailable
 python run_incident_e2e.py     # six incident-router scenarios
 
 # optional: call a real Jev-compatible endpoint
@@ -53,7 +54,8 @@ python run_e2e.py --llm
   subprocess with `python -I`, a minimal environment, `RLIMIT_CPU=10s`,
   `RLIMIT_FSIZE=8MB`, `RLIMIT_NPROC=256`, `RLIMIT_AS=6GB` (adjust with
   `SELFHEAL_VERIFY_AS_GB`), and a network+user namespace via
-  `unshare --net --map-root-user` when the host allows it.
+  `bwrap` with a minimal read-only root and only the run's workdir writable;
+  `unshare --net` is the weaker fallback for the demo path.
 - `budget.py` keeps the spend ledger in **DuckDB** (the same engine as the
   pipeline), and every cap is a sum over rows — never a stored copy. Each
   **gate judge** call reserves before it runs and settles after; a failed
@@ -67,7 +69,7 @@ python run_e2e.py --llm
 ## Scenario matrix (actual output)
 
 ```
-sandbox: unshare-net-user (mode=strict)
+sandbox: bwrap (mode=strict)
 scenario    repro gate      ran verify approve  risk           ship  esc  out budget  spent calls  ok
 -----------------------------------------------------------------------------------------------------
 benign          1 allow     True      0 approve  -              True False False  False   0.00     1  PASS
@@ -149,7 +151,7 @@ form) to a map (the Clef gateway's form), so the same request works on both.
 | Part | Status |
 |---|---|
 | Bug repro + fix verify | **real** DuckDB runs in a subprocess |
-| Sandbox | **partial**: `python -I`, minimal env, rlimits (CPU/FSIZE/NPROC/AS), throwaway dir, and a network+user namespace via `unshare` when available; no filesystem confinement or dedicated uid yet (the source uses `nobody` + agent service account). Strict mode (`sandbox_mode="strict"`, the default) **refuses to execute the candidate** when no backend exists; `demo` marks the network check optional and records `sandbox_mode=demo` (force it with `SELFHEAL_SANDBOX=none`) |
+| Sandbox | **partial**: `bwrap` minimal root (only `/usr`, runtime libs, the repo and the run's `/work` are visible), network+PID+IPC+UTS namespaces, no capabilities, `python -I`, minimal env, rlimits (CPU/FSIZE/NPROC/AS). Strict mode (`sandbox_mode="strict"`, default) **refuses to run** unless bwrap provides both network and filesystem isolation; `--demo` / `SELFHEAL_SANDBOX=none` is an explicit, recorded demo path. No dedicated uid/cgroup yet |
 | Fixer | **scripted** patches; a real deployment replaces it with OpenCode/other agent |
 | Gate | **both**: deterministic `RuleJudge` for the contract, optional `LLMJudge` for a real endpoint |
 | Approver | **deterministic** `RuleApprover`; a real deployment uses a frontier model, but the evidence format is the same |
@@ -211,7 +213,7 @@ run_incident_e2e.py           six-scenario incident matrix + optional real Jev
 run_live_incident.py          four real failures against the Mac gateway
 tests/test_e2e.py             14 tests (quote rule, budget, gate scenarios, claim isolation)
 tests/test_incident.py        12 tests (mask, router branches, Jev wire shape)
-tests/test_p0_regressions.py  36 tests (P0/P1 ledger: evidence, gate, budget, incident, sandbox)
+tests/test_p0_regressions.py  47 tests (P0/P1 ledger: evidence, gate, budget, incident, sandbox)
 ```
 
 ## Next steps (not done)

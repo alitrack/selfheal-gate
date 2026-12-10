@@ -109,8 +109,9 @@ Result: **31 passed, 15 xfailed**; the R-02 network and memory tests pass on a
 host with user namespaces. GitHub's runner blocks unprivileged user namespaces,
 so CI runs `auto` → explicit `demo` (the R-02 network test skips there); strict
 mode is verified on WSL with `unshare-net-user`. `SELFHEAL_SANDBOX=none` forces
-the demo path. Filesystem confinement and a dedicated uid remain open (R-02 is
-only partly done).
+the demo path. **Superseded by the second review remediation below:** `auto`
+is gone, `bwrap` provides filesystem confinement, and strict requires both
+network and filesystem isolation. A dedicated uid/cgroup remains open.
 
 ## Update — Batch 3 landed
 
@@ -164,7 +165,8 @@ case-sensitive; NaN totals passed reconciliation. All four are fixed:
   non-`BASE TABLE` `daily`, bounds its report, and turns crashes/timeouts into
   failed checks.
 - SQL capability regexes are case-insensitive and cover COPY/INSTALL/LOAD and
-  external readers; runtime policy remains the real boundary.
+  external readers; `bwrap` is the runtime boundary, and the regexes are
+  defense-in-depth.
 - business and budget values must be finite and non-negative.
 
 Also fixed from the P1 list: required-check manifest + evidence/approval digest
@@ -176,14 +178,52 @@ Result: **62 passed**. Residual: filesystem/uid confinement, multi-process
 budget and an explicit UTC-midnight test, a real SQL parser/runtime policy,
 cgroup/process-tree cleanup, and a fixer class gate. Re-review pending.
 
+## Update — second review remediation
+
+The re-review of `482028e` returned **NO-GO**: the entry points still
+auto-selected demo; `read_csv_auto`/`parquet_scan` and dynamic SQL bypassed the
+capability regexes while strict had no filesystem boundary; an extra
+`required=True, fail` check could still be approved; the evidence digest was
+incomplete; storm open/reset was not atomic and the alias owner was not
+pipeline-scoped; artifact hashing followed symlinks.
+
+Fixed:
+
+- `bwrap` backend: minimal read-only root (only `/usr`, runtime libs, the repo
+  and the run's `/work` are visible), network/PID/IPC/UTS namespaces, no
+  capabilities, private `/tmp`; the child cannot read `/etc/passwd` or `$HOME`.
+  Strict requires network **and** filesystem isolation and refuses before any
+  candidate process. `auto` is gone; `run_e2e.py` defaults to strict and
+  requires `--demo`; CI sets `SELFHEAL_SANDBOX=none` + `SELFHEAL_TEST_MODE=demo`.
+- Reader regexes cover `read_csv_auto`, `parquet_scan`, `read_json_auto`,
+  `read_ndjson`, `read_text/read_blob`, `sqlite_scan`, `postgres_scan`,
+  `mysql_scan`; the bwrap boundary is the hard control.
+- Approver rejects **all** `required_failures()`; the evidence digest covers the
+  complete bundle (check detail/observed/expected, artifacts, run tails, drift,
+  repro); a positive control proves a good bundle approves before a stale one
+  is denied.
+- `storm_attach` creates/reuses the group, inserts the child event and updates
+  the counter in one transaction; aliases are unique per `(pipeline,
+  fingerprint)`, and old databases backfill aliases and `summary`.
+- Secret scrubber covers JSON keys, Basic auth, passphrases, private keys,
+  `AKIA…`/`sk-…`; `digest_file` rejects symlinks, non-regular files and files
+  over 8 MB.
+- Business totals reject NaN/Infinity/negative values; `Caps` coerces numeric
+  strings so a later comparison cannot raise `TypeError`.
+
+Result: **73 passed** (strict bwrap); explicit demo: **71 passed, 2 skipped**.
+Residual: dedicated uid/cgroup, multi-process concurrent storm/alias/budget
+writers, an output-checker stdout byte cap, a strict CI job on a runner that
+allows user namespaces, and a real SQL parser.
+
 ## Caveats
 
 - The live gateway is the author's Mac decision gateway (Clef-flash); it is
   deterministic enough to reproduce the same probabilities, but it is not the
   official TypeSafe `jev-latest`. Numbers are not comparable to TypeSafe's.
-- `run_verify` is still not a full security boundary: it has a network
-  namespace and `RLIMIT_AS` when `unshare` is available, but no filesystem
-  confinement and no dedicated uid. See R-02 in the backlog.
+- `run_verify` is now backed by `bwrap` (minimal root, network/PID/IPC/UTS
+  namespaces, no capabilities, only the run's workdir writable); a dedicated
+  uid/cgroup is still open. See R-02 in the backlog.
 - `evidence/results.json` and `evidence/incident_results.json` are rewritten by
   the E2E scripts; the committed copies are the last author-run artifacts, not
   this run's output.

@@ -54,8 +54,17 @@ _HEX = re.compile(r"\b[0-9a-fA-F]{12,}\b")
 _NUMBER = re.compile(r"\b\d{1,3}(?:,\d{3})+\b|\b\d+(?:\.\d+)?\b")
 _KEYED_ID = re.compile(r"\b(run|request|trace|job|incident|flight|task)_id\s*=\s*\S+", re.I)
 _SECRET = re.compile(
-    r"(?i)\b(?:authorization\s*:\s*bearer\s+\S+|bearer\s+\S+|"
-    r"(?:api[_-]?key|access[_-]?token|password|secret|token)\s*[=:]\s*\S+)"
+    r"(?i)(?:"
+    r"authorization\s*:\s*(?:bearer|basic)\s+\S+|"
+    r"bearer\s+\S+|"
+    r"[\"']?(?:api[_-]?key|access[_-]?token|refresh[_-]?token|client[_-]?secret|"
+    r"password|secret|token)[\"']?\s*[:=]\s*(?:[\"'][^\"']*[\"']|\S+)|"
+    r"[\"']?passphrase[\"']?\s*[:=]\s*(?:[\"'][^\"']*[\"']|[^\n,;]+)|"
+    r"-----BEGIN [A-Z ]*PRIVATE KEY-----.*?-----END [A-Z ]*PRIVATE KEY-----|"
+    r"AKIA[0-9A-Z]{16}|"
+    r"sk-[A-Za-z0-9]{16,}"
+    r")",
+    re.S,
 )
 _EMAIL = re.compile(r"\b[\w.+-]+@[\w-]+\.[\w.-]+\b")
 
@@ -131,6 +140,7 @@ class IncidentStore:
             CREATE TABLE IF NOT EXISTS incident_fingerprint (
                 incident_id VARCHAR,
                 fingerprint VARCHAR,
+                pipeline    VARCHAR,
                 source      VARCHAR,
                 created_at  TIMESTAMPTZ,
                 UNIQUE (incident_id, fingerprint)
@@ -166,10 +176,36 @@ class IncidentStore:
         )
 
     def _migrate(self) -> None:
-        """Add summary to an incidents table created by an older PoC version."""
-        existing = {row[1] for row in self.con.execute("PRAGMA table_info('incidents')").fetchall()}
-        if "summary" not in existing:
+        """Upgrade tables created by an older PoC version."""
+        incident_cols = {row[1] for row in self.con.execute("PRAGMA table_info('incidents')").fetchall()}
+        if "summary" not in incident_cols:
             self.con.execute("ALTER TABLE incidents ADD COLUMN summary VARCHAR")
+        self.con.execute("UPDATE incidents SET summary = '' WHERE summary IS NULL")
+
+        alias_cols = {
+            row[1] for row in self.con.execute("PRAGMA table_info('incident_fingerprint')").fetchall()
+        }
+        if "pipeline" not in alias_cols:
+            self.con.execute("ALTER TABLE incident_fingerprint ADD COLUMN pipeline VARCHAR")
+        self.con.execute(
+            "UPDATE incident_fingerprint a SET pipeline = ("
+            "SELECT i.pipeline FROM incidents i WHERE i.id = a.incident_id"
+            ") WHERE pipeline IS NULL"
+        )
+        self.con.execute(
+            "INSERT INTO incident_fingerprint (incident_id, fingerprint, pipeline, source, created_at) "
+            "SELECT i.id, i.fingerprint, i.pipeline, 'primary', i.opened_at FROM incidents i "
+            "WHERE NOT EXISTS (SELECT 1 FROM incident_fingerprint a "
+            "WHERE a.incident_id = i.id AND a.fingerprint = i.fingerprint)"
+        )
+        self.con.execute(
+            "DELETE FROM incident_fingerprint WHERE rowid NOT IN ("
+            "SELECT max(rowid) FROM incident_fingerprint GROUP BY pipeline, fingerprint)"
+        )
+        self.con.execute(
+            "CREATE UNIQUE INDEX IF NOT EXISTS incident_fingerprint_owner "
+            "ON incident_fingerprint (pipeline, fingerprint)"
+        )
 
     @contextmanager
     def _tx(self):
@@ -181,24 +217,48 @@ class IncidentStore:
             self.con.execute("ROLLBACK")
             raise
 
-    def _add_fingerprint(self, incident_id: str, fp: str, source: str, now: dt.datetime) -> None:
+    def _add_fingerprint(
+        self, incident_id: str, fp: str, source: str, now: dt.datetime, pipeline: str
+    ) -> None:
         owner = self.con.execute(
             f"SELECT i.id FROM incident_fingerprint a JOIN incidents i ON i.id = a.incident_id "
-            f"WHERE a.fingerprint = ? AND i.status IN {_OPEN_SQL} LIMIT 1",
-            [fp],
+            f"WHERE a.fingerprint = ? AND i.pipeline = ? AND i.status IN {_OPEN_SQL} LIMIT 1",
+            [fp, pipeline],
         ).fetchone()
         if owner and owner[0] != incident_id:
             raise ValueError(f"fingerprint {fp} is already owned by open incident {owner[0]}")
         self.con.execute(
             "INSERT INTO incident_fingerprint "
-            "SELECT ?, ?, ?, ? WHERE NOT EXISTS ("
-            "SELECT 1 FROM incident_fingerprint WHERE incident_id = ? AND fingerprint = ?)",
-            [incident_id, fp, source, now, incident_id, fp],
+            "(incident_id, fingerprint, pipeline, source, created_at) "
+            "VALUES (?, ?, ?, ?, ?) "
+            "ON CONFLICT (pipeline, fingerprint) DO UPDATE SET "
+            "incident_id = EXCLUDED.incident_id, source = EXCLUDED.source, "
+            "created_at = EXCLUDED.created_at",
+            [incident_id, fp, pipeline, source, now],
         )
 
     @staticmethod
     def _now(now: dt.datetime | None) -> dt.datetime:
         return now or dt.datetime.now(dt.timezone.utc)
+
+    def _open_locked(
+        self,
+        pipeline: str,
+        cls: str,
+        fp: str,
+        now: dt.datetime,
+        summary: str,
+        storm: bool,
+    ) -> str:
+        row = self.con.execute("SELECT nextval('incident_seq')").fetchone()
+        n = int(row[0]) if row else 0
+        inc_id = f"inc-{n}"
+        self.con.execute(
+            "INSERT INTO incidents VALUES (?, ?, ?, 'new', ?, ?, ?, 1, ?, ?)",
+            [inc_id, pipeline, cls, fp, now, now, storm, summary],
+        )
+        self._add_fingerprint(inc_id, fp, "primary", now, pipeline)
+        return inc_id
 
     def open(
         self,
@@ -210,15 +270,8 @@ class IncidentStore:
         storm: bool = False,
     ) -> str:
         now = self._now(now)
-        n = self.con.execute("SELECT nextval('incident_seq')").fetchone()[0]
-        inc_id = f"inc-{n}"
         with self._tx():
-            self.con.execute(
-                "INSERT INTO incidents VALUES (?, ?, ?, 'new', ?, ?, ?, 1, ?, ?)",
-                [inc_id, pipeline, cls, fp, now, now, storm, summary],
-            )
-            self._add_fingerprint(inc_id, fp, "primary", now)
-        return inc_id
+            return self._open_locked(pipeline, cls, fp, now, summary, storm)
 
     def attach(
         self,
@@ -228,40 +281,45 @@ class IncidentStore:
         storm: bool = False,
         source: str = "attach",
     ) -> None:
+        current = self.get(inc_id)
+        if current is None:
+            raise KeyError(inc_id)
         now = self._now(now)
         with self._tx():
             self.con.execute(
                 "UPDATE incidents SET failures = failures + 1, last_seen = ?, storm = storm OR ? WHERE id = ?",
                 [now, storm, inc_id],
             )
-            self._add_fingerprint(inc_id, fp, source, now)
+            self._add_fingerprint(inc_id, fp, source, now, current.pipeline)
 
-    def open_storm(self, pipeline: str, now: dt.datetime | None = None) -> tuple[str, bool]:
-        """Return the one open storm group for this pipeline, or open it."""
+    def storm_attach(
+        self, pipeline: str, fp: str, masked: str, now: dt.datetime | None = None
+    ) -> tuple[str, bool]:
+        """Create or reuse the one open storm group and add this child event, atomically."""
         now = self._now(now)
-        row = self.con.execute(
-            f"SELECT id FROM incidents WHERE pipeline = ? AND storm = TRUE AND status IN {_OPEN_SQL} "
-            "ORDER BY opened_at DESC LIMIT 1",
-            [pipeline],
-        ).fetchone()
-        if row:
-            return row[0], False
-        inc = self.open(pipeline, "unknown", f"storm:{pipeline}", now, summary="storm group", storm=True)
-        self.con.execute("UPDATE incidents SET failures = 0 WHERE id = ?", [inc])
-        return inc, True
-
-    def add_storm_event(
-        self, inc_id: str, fp: str, masked: str, now: dt.datetime | None = None
-    ) -> None:
-        now = self._now(now)
-        self.con.execute(
-            "INSERT INTO storm_event SELECT ?, ?, ?, ? WHERE NOT EXISTS ("
-            "SELECT 1 FROM storm_event WHERE incident_id = ? AND fingerprint = ?)",
-            [inc_id, fp, masked, now, inc_id, fp],
-        )
-        self.con.execute(
-            "UPDATE incidents SET failures = failures + 1, last_seen = ? WHERE id = ?", [now, inc_id]
-        )
+        with self._tx():
+            row = self.con.execute(
+                f"SELECT id FROM incidents WHERE pipeline = ? AND storm = TRUE AND status IN {_OPEN_SQL} "
+                "ORDER BY opened_at DESC LIMIT 1",
+                [pipeline],
+            ).fetchone()
+            if row:
+                inc, created = row[0], False
+            else:
+                inc = self._open_locked(
+                    pipeline, "unknown", f"storm:{pipeline}", now, "storm group", True
+                )
+                self.con.execute("UPDATE incidents SET failures = 0 WHERE id = ?", [inc])
+                created = True
+            self.con.execute(
+                "INSERT INTO storm_event SELECT ?, ?, ?, ? WHERE NOT EXISTS ("
+                "SELECT 1 FROM storm_event WHERE incident_id = ? AND fingerprint = ?)",
+                [inc, fp, masked, now, inc, fp],
+            )
+            self.con.execute(
+                "UPDATE incidents SET failures = failures + 1, last_seen = ? WHERE id = ?", [now, inc]
+            )
+        return inc, created
 
     def storm_event_count(self, inc_id: str) -> int:
         return int(
@@ -451,8 +509,7 @@ def route(
 
     # 2. Storm cap: one bounded group per pipeline/window; child events are kept.
     if store.count_new_kinds_last_hour(failure.pipeline, now) >= storm_limit:
-        inc, created = store.open_storm(failure.pipeline, now)
-        store.add_storm_event(inc, fp, masked, now)
+        inc, created = store.storm_attach(failure.pipeline, fp, masked, now)
         decision = "new" if created else "attach"
         store.log_route(
             failure.pipeline,

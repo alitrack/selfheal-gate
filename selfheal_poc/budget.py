@@ -53,9 +53,9 @@ class Caps:
 
     def __post_init__(self) -> None:
         if self.per_action is not None:
-            _amount(self.per_action, "per_action")
-        _amount(self.per_incident, "per_incident")
-        _amount(self.per_day, "per_day")
+            object.__setattr__(self, "per_action", _amount(self.per_action, "per_action"))
+        object.__setattr__(self, "per_incident", _amount(self.per_incident, "per_incident"))
+        object.__setattr__(self, "per_day", _amount(self.per_day, "per_day"))
 
 
 class Ledger:

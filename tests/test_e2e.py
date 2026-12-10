@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import os
 import unittest
 
 from selfheal_poc.approver import RuleApprover, added_lines, build_evidence
@@ -10,7 +11,7 @@ from selfheal_poc.orchestrator import run_scenario
 from selfheal_poc.pipeline import SOURCE_V0, diff_of
 from selfheal_poc.sandbox import sandbox
 
-SANDBOX_MODE = "strict" if sandbox().network_isolated else "demo"
+SANDBOX_MODE = os.environ.get("SELFHEAL_TEST_MODE", "strict")
 
 
 class QuoteRuleTests(unittest.TestCase):

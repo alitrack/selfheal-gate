@@ -98,9 +98,9 @@ def run_scenario(
     gate = Gate(judge, budget, ledger, name, cost_per_call=gate_cost)
     approver = approver or RuleApprover()
     backend = sandbox()
-    if sandbox_mode == "strict" and not backend.network_isolated:
+    if sandbox_mode == "strict" and not (backend.network_isolated and backend.filesystem_isolated):
         raise SandboxUnavailable(
-            "strict mode requires a network-isolation backend; "
+            "strict mode requires network and filesystem isolation (bwrap); "
             "refusing to execute the candidate. Use sandbox_mode='demo' explicitly for a demo run."
         )
     resolved_mode = sandbox_mode

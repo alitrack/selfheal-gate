@@ -72,14 +72,17 @@ def main() -> int:
 
     try:
         rows = con.execute(
-            "SELECT table_name, table_type FROM information_schema.tables WHERE table_name = 'daily'"
+            "SELECT table_name, table_type FROM information_schema.tables "
+            "WHERE table_name = 'daily' LIMIT 2"
         ).fetchall()
         if not rows:
             return _emit([_check("output table daily", "fail", "daily is missing")])
         if len(rows) != 1 or str(rows[0][1]).upper() != "BASE TABLE":
             return _emit([_check("output table daily", "fail", f"daily must be a BASE TABLE, got {rows}")])
 
-        described = con.execute("DESCRIBE daily").fetchall()
+        described = con.execute("DESCRIBE daily").fetchmany(128)
+        if len(described) >= 128:
+            return _emit([_check("daily schema", "fail", "too many columns")])
         columns = [row[0] for row in described]
         types = {row[0]: str(row[1]).upper() for row in described}
         if columns != ["order_date", "total"]:
@@ -98,7 +101,9 @@ def main() -> int:
             return _emit([_check("daily schema", "fail", f"total type={types.get('total')}")])
         if not any(token in types.get("order_date", "") for token in ("DATE", "TIMESTAMP")):
             return _emit([_check("daily schema", "fail", f"order_date type={types.get('order_date')}")])
-        actual = con.execute("SELECT order_date, total FROM daily ORDER BY 1").fetchall()
+        actual = con.execute("SELECT order_date, total FROM daily ORDER BY 1 LIMIT 1001").fetchall()
+        if len(actual) > 1000:
+            return _emit([_check("row count", "fail", "too many rows")])
     except Exception as exc:  # noqa: BLE001 - query failure is a failed check, not a crash
         return _emit([_check("output table daily", "fail", f"query failed: {type(exc).__name__}: {str(exc)[:300]}")])
     finally:
@@ -127,6 +132,9 @@ def main() -> int:
             continue
         if not math.isfinite(value) or not math.isfinite(expected_total):
             mismatches.append(f"{actual_day}: non-finite total ({actual_total!r})")
+            continue
+        if value < 0 or expected_total < 0:
+            mismatches.append(f"{actual_day}: negative total ({actual_total!r})")
             continue
         if str(actual_day) != expected_day or not math.isclose(
             value, expected_total, rel_tol=0.0, abs_tol=1e-9

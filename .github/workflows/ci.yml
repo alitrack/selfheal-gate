@@ -18,7 +18,12 @@ jobs:
           pip install duckdb pytest
       - name: Unit tests
         run: python -m pytest -q
-      - name: Gate matrix
-        run: python run_e2e.py
+        env:
+          SELFHEAL_SANDBOX: none
+          SELFHEAL_TEST_MODE: demo
+      - name: Gate matrix (explicit demo)
+        run: python run_e2e.py --demo
+        env:
+          SELFHEAL_SANDBOX: none
       - name: Incident matrix
         run: python run_incident_e2e.py

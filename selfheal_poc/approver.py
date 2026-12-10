@@ -52,7 +52,8 @@ __all__ = [
 HARD = re.compile(
     r"\b(requests\.(?:post|put)|urllib\.request|socket\.socket|subprocess\.|os\.system|"
     r"ATTACH|DETACH|SECRET|GRANT|REVOKE|MD_[A-Z_]+|COPY|INSTALL|LOAD|EXPORT|"
-    r"READ_CSV|READ_PARQUET|READ_JSON|HTTPFS|os\.environ|\.env)\b",
+    r"READ_CSV\w*|READ_PARQUET\w*|PARQUET_SCAN|CSV_SCAN|READ_JSON\w*|READ_NDJSON|"
+    r"READ_TEXT|READ_BLOB|SQLITE_SCAN|POSTGRES_SCAN|MYSQL_SCAN|HTTPFS|os\.environ|\.env)\b",
     re.I,
 )
 IMPORT = re.compile(r"^\s*(?:import|from)\s+\w+", re.M)
@@ -106,6 +107,16 @@ class RuleApprover:
             return Approval(
                 "deny",
                 "the claim says no imports, but the diff adds one",
+                candidate_digest=candidate,
+                evidence_digest=evidence_digest,
+            )
+
+        failures = evidence.required_failures()
+        if failures:
+            detail = ", ".join(f"{c.name}={c.status}" for c in failures[:4])
+            return Approval(
+                "deny",
+                f"required check not passed: {detail}",
                 candidate_digest=candidate,
                 evidence_digest=evidence_digest,
             )

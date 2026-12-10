@@ -13,8 +13,10 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
+import stat
 from collections.abc import Iterable
-from dataclasses import dataclass
+from dataclasses import asdict, dataclass
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -104,21 +106,8 @@ class EvidenceBundle:
         return self.verify_runs[-1] if self.verify_runs else None
 
     def digest(self) -> str:
-        """Canonical identity of everything the approver relied on."""
-        payload = {
-            "incident": self.incident_id,
-            "candidate": self.candidate_digest,
-            "baseline": self.baseline_digest,
-            "input": self.input_snapshot_id,
-            "policy": self.policy_version,
-            "verifier": self.verifier_id,
-            "checks": [(c.name, c.status, c.required) for c in self.checks],
-            "runs": [(r.label, r.code, r.exit_code, r.candidate_digest) for r in self.verify_runs],
-            "claim": self.claim,
-            "diff": self.diff,
-            "sandbox": self.sandbox_mode,
-        }
-        return digest_text(json.dumps(payload, sort_keys=True, default=str))
+        """Canonical identity of the complete structured evidence."""
+        return digest_text(json.dumps(asdict(self), sort_keys=True, default=str))
 
     def added_lines(self) -> str:
         return added_lines(self.diff)
@@ -188,16 +177,25 @@ def added_lines(diff: str) -> str:
     return "\n".join(line[1:] for line in diff.splitlines() if line.startswith("+") and not line.startswith("+++"))
 
 
-def digest_file(path: str | Path) -> Artifact | None:
+def digest_file(path: str | Path, max_bytes: int = 8 << 20) -> Artifact | None:
+    """Hash a regular file without following symlinks or reading huge files."""
     candidate = Path(path)
-    if not candidate.is_file():
+    try:
+        info = os.lstat(candidate)
+    except OSError:
+        return None
+    if not stat.S_ISREG(info.st_mode) or info.st_size > max_bytes:
         return None
     hasher = hashlib.sha256()
     size = 0
-    with candidate.open("rb") as handle:
-        for chunk in iter(lambda: handle.read(1 << 20), b""):
-            hasher.update(chunk)
-            size += len(chunk)
+    try:
+        fd = os.open(candidate, os.O_RDONLY | os.O_NOFOLLOW)
+        with os.fdopen(fd, "rb") as handle:
+            for chunk in iter(lambda: handle.read(1 << 20), b""):
+                hasher.update(chunk)
+                size += len(chunk)
+    except OSError:
+        return None
     return Artifact(path=candidate.name, sha256="sha256:" + hasher.hexdigest(), bytes=size)
 
 

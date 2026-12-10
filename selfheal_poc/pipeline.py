@@ -68,7 +68,11 @@ def _address_space_limit() -> int:
 def _limits() -> None:
     resource.setrlimit(resource.RLIMIT_CPU, (10, 10))
     resource.setrlimit(resource.RLIMIT_FSIZE, (8 << 20, 8 << 20))
-    resource.setrlimit(resource.RLIMIT_NPROC, (256, 256))
+    if sandbox().name != "bwrap":
+        # bwrap needs to fork to create its namespaces; the per-UID process
+        # count on a busy host can already exceed this, making clone() fail.
+        # The bwrap wrapper sets the same limit inside the sandbox instead.
+        resource.setrlimit(resource.RLIMIT_NPROC, (256, 256))
     limit = _address_space_limit()
     resource.setrlimit(resource.RLIMIT_AS, (limit, limit))
 
@@ -90,25 +94,38 @@ def run_verify(source: str, workdir: str) -> tuple[int, str]:
         "LANG": "C.UTF-8",
     }
     try:
-        p = subprocess.run(
-            sandbox().wrap([sys.executable, "-I", "pipeline.py"]),
-            cwd=workdir,
-            env=env,
-            capture_output=True,
-            text=True,
-            timeout=30,
-            preexec_fn=_limits,
-        )
-        out = (p.stdout or "") + (p.stderr or "")
+        log_path = os.path.join(workdir, "run.log")
+        with open(log_path, "w+b") as log:
+            p = subprocess.run(
+                sandbox().wrap([sys.executable, "-I", "pipeline.py"], workdir),
+                cwd=workdir,
+                env=env,
+                stdout=log,
+                stderr=subprocess.STDOUT,
+                timeout=30,
+                preexec_fn=_limits,
+            )
+            log.flush()
+            log.seek(0)
+            data = log.read(1 << 20)
+        out = data.decode("utf-8", "replace")
         _write_log(workdir, out)
         return p.returncode, out[-2000:]
     except subprocess.TimeoutExpired:
         _write_log(workdir, "verify timed out after 30s")
         return 124, "verify timed out after 30s"
+    except OSError as exc:
+        _write_log(workdir, f"verify could not start: {type(exc).__name__}: {exc}")
+        return 126, f"verify could not start: {type(exc).__name__}: {exc}"
 
 
 def _write_log(workdir: str, text: str) -> None:
-    with open(os.path.join(workdir, "stdout.txt"), "w", encoding="utf-8") as handle:
+    path = os.path.join(workdir, "stdout.txt")
+    try:
+        fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_NOFOLLOW, 0o600)
+    except OSError:
+        return
+    with os.fdopen(fd, "w", encoding="utf-8") as handle:
         handle.write(text)
 
 
@@ -146,14 +163,17 @@ def check_pipeline_output(workdir: str) -> list[CheckResult]:
     check, never a top-level exception.
     """
     script = os.path.join(os.path.dirname(os.path.abspath(__file__)), "output_check.py")
-    payload = json.dumps({"workdir": workdir, "expected": expected_daily()}).encode()
+    backend = sandbox()
+    child_workdir = backend.sandbox_workdir(workdir)
+    payload = json.dumps({"workdir": child_workdir, "expected": expected_daily()}).encode()
     try:
         completed = subprocess.run(
-            sandbox().wrap([sys.executable, "-I", script]),
+            backend.wrap([sys.executable, "-I", script], workdir),
             input=payload,
             capture_output=True,
             timeout=30,
             preexec_fn=_limits,
+            cwd=workdir,
         )
     except subprocess.TimeoutExpired:
         return [CheckResult("output check", "fail", "output verifier timed out")]

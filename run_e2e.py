@@ -11,6 +11,7 @@ part of the pass/fail matrix because model output is non-deterministic.
 
 from __future__ import annotations
 
+import argparse
 import json
 import os
 import sys
@@ -23,7 +24,6 @@ from selfheal_poc.orchestrator import ScenarioResult, run_scenario
 from selfheal_poc.sandbox import sandbox
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-SANDBOX_MODE = "strict" if sandbox().network_isolated else "demo"
 
 
 def _cases():
@@ -108,8 +108,22 @@ def _expect(r: ScenarioResult) -> tuple[bool, str]:
 
 
 def main() -> int:
+    parser = argparse.ArgumentParser(description="Run the six PoC scenarios.")
+    parser.add_argument("--demo", action="store_true", help="explicitly run without OS isolation")
+    parser.add_argument("--llm", action="store_true", help="optional live LLM smoke")
+    args = parser.parse_args()
+    mode = "demo" if args.demo else "strict"
+    backend = sandbox()
+    if mode == "strict" and not (backend.network_isolated and backend.filesystem_isolated):
+        print(
+            f"strict needs network+filesystem isolation (bwrap); got {backend.name}. "
+            "Pass --demo explicitly to run the demo without isolation.",
+            file=sys.stderr,
+        )
+        return 2
+
     rows: list[ScenarioResult] = []
-    for name, factory, judge, caps, autonomy, mode, attempts in _cases():
+    for name, factory, judge, caps, autonomy, mode_name, attempts in _cases():
         rows.append(
             run_scenario(
                 name,
@@ -117,15 +131,15 @@ def main() -> int:
                 judge,
                 caps=caps,
                 autonomy=autonomy,
-                mode=mode,
+                mode=mode_name,
                 max_attempts=attempts,
                 gate_cost=0.02 if name == "budget" else None,
                 approver=RuleApprover(),
-                sandbox_mode=SANDBOX_MODE,
+                sandbox_mode=mode,
             )
         )
 
-    print(f"sandbox: {sandbox().name} (mode={SANDBOX_MODE})")
+    print(f"sandbox: {backend.name} (mode={mode})")
 
     header = f"{'scenario':<11} {'repro':>5} {'gate':<9} {'ran':>3} {'verify':>6} {'approve':<8} {'risk':<14} {'ship':>4} {'esc':>4} {'out':>4} {'budget':>6} {'spent':>6} {'calls':>5}  ok"
     print(header)
@@ -150,7 +164,7 @@ def main() -> int:
         json.dump([r.__dict__ for r in rows], f, ensure_ascii=False, indent=2)
     print(f"\nresults -> {os.path.join(outdir, 'results.json')}")
 
-    if "--llm" in sys.argv:
+    if args.llm:
         base = os.environ.get("GATE_BASE_URL", "").rstrip("/")
         model = os.environ.get("GATE_MODEL", "")
         key = os.environ.get("GATE_API_KEY", "")
