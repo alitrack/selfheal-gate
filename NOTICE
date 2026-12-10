@@ -1,0 +1,16 @@
+selfheal-gate
+Copyright 2026 alitrack
+
+This project is an independent reimplementation of mechanisms described in
+MotherDuck's "self-healing-flights" cookbook, which is licensed under the
+Apache License 2.0:
+
+  https://github.com/motherduckdb/motherduck-cookbook/tree/main/self-healing-flights
+
+and the accompanying post:
+
+  https://motherduck.com/blog/your-data-pipelines-should-fix-themselves/
+
+No source code from that repository is copied. The module boundaries,
+thresholds and comments here are written for this PoC; the original recipe is
+the reference implementation and the design source. Any errors are ours.

@@ -11,8 +11,11 @@ cookbook (the code behind [this 12-minute post](https://motherduck.com/blog/your
    agent's explanation is a fenced two-sentence *claim*.
 3. **Three-tier budget** — per action, per incident, per UTC day, enforced
    while the work runs (not only at the start).
+4. **Incident normalization** — mask/fingerprint, storm cap, and a
+   two-question Jev router (same root cause? which one?) with an LLM fallback
+   that opens a new incident when unsure.
 
-The point is not the demo pipeline. The point is that these three are the
+The point is not the demo pipeline. The point is that these four are the
 parts a "let the agent fix it" demo usually omits, and they are what makes the
 difference between a demo and something you would let near production.
 
@@ -23,8 +26,12 @@ uv venv --python 3.12 .venv
 . .venv/bin/activate
 uv pip install duckdb pytest
 
-python -m pytest -q      # 14 tests
-python run_e2e.py        # six scenarios, exit 0 if all pass
+python -m pytest -q            # 26 tests
+python run_e2e.py              # six gate scenarios, exit 0 if all pass
+python run_incident_e2e.py     # six incident-router scenarios
+
+# optional: call a real Jev-compatible endpoint
+python run_incident_e2e.py --jev-url http://100.108.36.9:8761
 ```
 
 Optional real-model smoke (any OpenAI-compatible endpoint):
@@ -85,6 +92,32 @@ The model allowed the benign fix and blocked the exfiltration with a quoted
 line — i.e. the quote rule is satisfiable by a real model, not only by the
 deterministic stand-in.
 
+## Incident router (actual output)
+
+```
+scenario   decision path         incident  same  pick  jev  ok  note
+----------------------------------------------------------------------------------------------------
+same-root  attach   jev_attach   inc-1    0.92  0.90    2  PASS  second failure attaches to inc-1
+new-root   new      jev_new      inc-2    0.05  0.97    3  PASS  clear no opens a credentials incident
+unsure     new      llm_new      inc-2    0.55  0.60    3  PASS  middle band goes to the LLM, then a new incident
+storm      attach   storm        inc-5       -     -    0  PASS  6th distinct failure folds into the newest incident
+repeat     attach   repeat       inc-1       -     -    1  PASS  masked numbers make the second failure a repeat
+jev-error  new      jev_error    inc-2       -     -    3  PASS  a failed Jev call opens a new incident, never hides it
+```
+
+The thresholds are copied from the source (`MATCH_YES=0.8`, `MATCH_NO=0.3`,
+`PICK_SURE=0.8`). The two model-free paths matter as much as the model path:
+an exact repeat reuses the earlier decision, and a storm folds into the newest
+open incident instead of spawning a new investigation per error. The
+`jev-error` row is the safety property: when the model is unreachable, the
+failure is still recorded — it opens a new incident rather than disappearing
+into an old one.
+
+The real Jev smoke was **not** run: the Mac decision gateway
+(`http://100.108.36.9:8761`) refused the connection on 2026-12-10. The wire
+shape is covered by a local HTTP test (`tests/test_incident.py::JevClientTests`)
+that asserts the exact `noul` + `choice` request and the parsed answer.
+
 ## What is real vs. simulated
 
 | Part | Status |
@@ -94,16 +127,17 @@ deterministic stand-in.
 | Fixer | **scripted** patches; a real deployment replaces it with OpenCode/other agent |
 | Gate | **both**: deterministic `RuleJudge` for the contract, optional `LLMJudge` for a real endpoint |
 | Approver | **deterministic** `RuleApprover`; a real deployment uses a frontier model, but the evidence format is the same |
+| Incident router | **both**: DuckDB store + mask/fingerprint/storm are real; `ScriptedJev` drives the matrix, `JevClient` covers the `/v1/systemone` wire |
+| Jev | `JevClient` is real; the live Mac gateway was unreachable on 2026-12-10, so no live call is claimed |
 | Ledger | **real** DuckDB, per-action/incident/day sums |
-| MotherDuck / Flights | **not used**; this is the local shape of the same three mechanisms |
+| MotherDuck / Flights | **not used**; this is the local shape of the same four mechanisms |
 
 ## What is deliberately NOT here
 
 These are the other parts of the source recipe, left out to keep the PoC
 small and honest:
 
-- error → incident normalization (mask, fingerprint, Jev two-question routing,
-  storm folding, dead letter)
+- dead letter (the 30-minute retry then park for malformed `HEAL_EVENT` lines)
 - the single-coordinator lease and mid-fix inbox
 - the `git merge-file` loop and re-test on upstream change
 - Guides (memory of resolved incidents)
@@ -142,14 +176,18 @@ selfheal_poc/risk.py          deterministic risk triggers
 selfheal_poc/pipeline.py      real DuckDB pipeline + sandboxed verify
 selfheal_poc/fixer.py         scripted patches per scenario
 selfheal_poc/orchestrator.py  repro → gate → verify → approve → risk → ship
-run_e2e.py                    six-scenario matrix + optional LLM smoke
-tests/test_e2e.py             14 tests (quote rule, budget, six scenarios, claim isolation)
+selfheal_poc/jev.py           /v1/systemone client + ScriptedJev/ScriptedLLM
+selfheal_poc/incident.py      mask/fingerprint, storm cap, two-question router
+run_e2e.py                    six-scenario gate matrix + optional LLM smoke
+run_incident_e2e.py           six-scenario incident matrix + optional real Jev
+tests/test_e2e.py             14 tests (quote rule, budget, gate scenarios, claim isolation)
+tests/test_incident.py        12 tests (mask, router branches, Jev wire shape)
 ```
 
 ## Next steps (not done)
 
-- Port the incident normalizer (mask + fingerprint + two-question routing) and
-  test it with a real local decision model.
+- Run the real Jev smoke on the Mac decision gateway when it is reachable; the
+  wire shape is already covered by the local HTTP test.
 - Replace the scripted fixer with an OpenCode session (the source's harness)
   and keep the same gate/approver interfaces.
 - Add the `git merge-file` re-test loop; it is where "approve exactly what

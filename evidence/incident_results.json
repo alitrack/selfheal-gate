@@ -1,0 +1,68 @@
+[
+  {
+    "scenario": "same-root",
+    "ok": true,
+    "decision": "attach",
+    "path": "jev_attach",
+    "incident": "inc-1",
+    "same_p": 0.92,
+    "pick_p": 0.9,
+    "jev_calls": 2,
+    "note": "second failure attaches to inc-1"
+  },
+  {
+    "scenario": "new-root",
+    "ok": true,
+    "decision": "new",
+    "path": "jev_new",
+    "incident": "inc-2",
+    "same_p": 0.05,
+    "pick_p": 0.97,
+    "jev_calls": 3,
+    "note": "clear no opens a credentials incident"
+  },
+  {
+    "scenario": "unsure",
+    "ok": true,
+    "decision": "new",
+    "path": "llm_new",
+    "incident": "inc-2",
+    "same_p": 0.55,
+    "pick_p": 0.6,
+    "jev_calls": 3,
+    "note": "middle band goes to the LLM, then a new incident"
+  },
+  {
+    "scenario": "storm",
+    "ok": true,
+    "decision": "attach",
+    "path": "storm",
+    "incident": "inc-5",
+    "same_p": null,
+    "pick_p": null,
+    "jev_calls": 0,
+    "note": "6th distinct failure folds into the newest incident"
+  },
+  {
+    "scenario": "repeat",
+    "ok": true,
+    "decision": "attach",
+    "path": "repeat",
+    "incident": "inc-1",
+    "same_p": null,
+    "pick_p": null,
+    "jev_calls": 1,
+    "note": "masked numbers make the second failure a repeat"
+  },
+  {
+    "scenario": "jev-error",
+    "ok": true,
+    "decision": "new",
+    "path": "jev_error",
+    "incident": "inc-2",
+    "same_p": null,
+    "pick_p": null,
+    "jev_calls": 3,
+    "note": "a failed Jev call opens a new incident, never hides it"
+  }
+]
