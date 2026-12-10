@@ -515,7 +515,17 @@ def test_digest_file_caps_read_even_if_fstat_lies(tmp_path, monkeypatch) -> None
     monkeypatch.setattr(
         os, "fstat", lambda fd: types.SimpleNamespace(st_mode=stat.S_IFREG, st_size=1)
     )
+    calls: list[int] = []
+    original_read = os.read
+
+    def tracking_read(fd, n):
+        calls.append(n)
+        return original_read(fd, n)
+
+    monkeypatch.setattr(os, "read", tracking_read)
     assert digest_file(real, max_bytes=1) is None
+    assert calls, "digest_file did not read the file"
+    assert all(n <= 2 for n in calls), f"read past the sentinel cap: {calls}"
 
 
 def test_unbound_approval_cannot_ship(tmp_path) -> None:
@@ -755,9 +765,10 @@ def test_storm_attach_rolls_back_when_counter_update_fails() -> None:
             self._con = con
 
         def execute(self, sql, *args, **kwargs):
+            result = self._con.execute(sql, *args, **kwargs)
             if "UPDATE incidents SET failures = failures + 1" in sql:
-                raise RuntimeError("injected counter failure")
-            return self._con.execute(sql, *args, **kwargs)
+                raise RuntimeError("injected counter failure after update")
+            return result
 
         def __getattr__(self, name):
             return getattr(self._con, name)
@@ -777,6 +788,10 @@ def test_storm_attach_rolls_back_when_counter_update_fails() -> None:
     assert store.storm_event_count(incident) == 1
     current = store.get(incident)
     assert current is not None and current.failures == 1
+    fp2_row = store.con.execute(
+        "SELECT count(*) FROM storm_event WHERE fingerprint = 'fp2'"
+    ).fetchone()
+    assert fp2_row is not None and fp2_row[0] == 0
 
 
 # --------------------------------------------------------------------- I-06

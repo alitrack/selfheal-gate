@@ -254,14 +254,16 @@ had no fault-injection test; the bwrap path was re-resolved at each execution.
 
 Fixed:
 
-- `digest_file` reads `min(1 MiB, remaining + 1)` per chunk, so it never reads
-  past the cap; a fake-`fstat` growth test proves the read-time cap.
+- `digest_file` reads `min(1 MiB, remaining + 1)` per chunk (at most one
+  sentinel byte past the cap) and rejects growth; a fake-`fstat` test records
+  the requested read sizes and proves the old 1 MiB request would fail.
 - `EvidenceBundle.digest()` returns `invalid-evidence` on non-finite or
   non-serializable fields; the approver denies with a canonical-evidence note
   instead of raising.
-- A counter-update fault injection proves the storm child insert and counter
-  update roll back together; the stdin test now pipes `PARENT_SECRET` into fd 0
-  and proves the candidate reads an empty `/dev/null`.
+- A counter-update fault injection executes the real update, then fails, and
+  asserts the child insert and counter update are rolled back together; the
+  stdin test pipes `PARENT_SECRET` into fd 0 and proves the candidate reads an
+  empty `/dev/null`.
 - bwrap resolves the absolute binary once at detection and passes it through;
   `--unshare-user` is explicit; the sequence is created inside the migration
   transaction; the verify log tail reads the full 8 MB window.

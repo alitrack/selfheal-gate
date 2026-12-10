@@ -182,7 +182,7 @@ def added_lines(diff: str) -> str:
 
 
 def digest_file(path: str | Path, max_bytes: int = 8 << 20) -> Artifact | None:
-    """Hash a regular file without following symlinks or reading past a cap."""
+    """Hash a regular file without following symlinks or over-reading beyond one sentinel byte."""
     candidate = Path(path)
     try:
         fd = os.open(candidate, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
