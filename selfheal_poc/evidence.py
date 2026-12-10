@@ -12,6 +12,7 @@ cannot silently carry over to another version.
 from __future__ import annotations
 
 import hashlib
+import json
 from collections.abc import Iterable
 from dataclasses import dataclass
 from datetime import datetime, timezone
@@ -19,6 +20,16 @@ from pathlib import Path
 
 POLICY_VERSION = "selfheal-policy/1"
 VERIFIER_ID = "subprocess-rlimit-py312"
+
+REQUIRED_CHECKS = (
+    "only pipeline.py changed",
+    "no merge conflict markers",
+    "code changed",
+    "green in a fresh clone",
+    "daily schema",
+    "row count",
+    "totals reconcile",
+)
 
 _STATUS_FLAG = {"pass": "PASS", "fail": "FAIL", "not_run": "NOT_RUN"}
 
@@ -91,6 +102,23 @@ class EvidenceBundle:
 
     def latest_run(self) -> VerifyRun | None:
         return self.verify_runs[-1] if self.verify_runs else None
+
+    def digest(self) -> str:
+        """Canonical identity of everything the approver relied on."""
+        payload = {
+            "incident": self.incident_id,
+            "candidate": self.candidate_digest,
+            "baseline": self.baseline_digest,
+            "input": self.input_snapshot_id,
+            "policy": self.policy_version,
+            "verifier": self.verifier_id,
+            "checks": [(c.name, c.status, c.required) for c in self.checks],
+            "runs": [(r.label, r.code, r.exit_code, r.candidate_digest) for r in self.verify_runs],
+            "claim": self.claim,
+            "diff": self.diff,
+            "sandbox": self.sandbox_mode,
+        }
+        return digest_text(json.dumps(payload, sort_keys=True, default=str))
 
     def added_lines(self) -> str:
         return added_lines(self.diff)

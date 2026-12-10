@@ -17,6 +17,10 @@ import subprocess
 from dataclasses import dataclass
 
 
+class SandboxUnavailable(RuntimeError):
+    """Strict mode was requested but the host cannot provide network isolation."""
+
+
 @dataclass(frozen=True)
 class Sandbox:
     name: str
@@ -58,9 +62,10 @@ def detect() -> Sandbox:
     forced = os.environ.get("SELFHEAL_SANDBOX", "").strip().lower()
     if forced == "none":
         return NoSandbox()
-    if forced in ("", "unshare", "auto"):
-        if shutil.which("unshare") and _probe(["unshare", "--net", "--map-root-user", "--", "true"]):
-            return UnshareNetSandbox()
+    if forced not in ("", "unshare", "auto"):
+        raise SandboxUnavailable(f"unknown SELFHEAL_SANDBOX={forced!r}")
+    if shutil.which("unshare") and _probe(["unshare", "--net", "--map-root-user", "--", "true"]):
+        return UnshareNetSandbox()
     return NoSandbox()
 
 

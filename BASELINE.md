@@ -151,6 +151,31 @@ Result: **46 passed, 0 xfailed**. Residual: DuckDB is single-writer, so
 multi-process concurrent writers are still out of scope, and an explicit
 UTC-midnight attribution test is still open.
 
+## Update — independent review remediation
+
+Codex gpt-5.6-sol reviewed `a13e688` and returned **NO-GO** with four P0s:
+strict ran the candidate before denying; the parent opened an untrusted
+DuckDB (a VIEW could execute candidate SQL); SQL capability regexes were
+case-sensitive; NaN totals passed reconciliation. All four are fixed:
+
+- strict refuses **before any candidate process** when no isolation backend
+  exists; `auto` was removed; `run_e2e`/tests choose strict or explicit demo.
+- `output_check.py` runs in a child with external access disabled, rejects a
+  non-`BASE TABLE` `daily`, bounds its report, and turns crashes/timeouts into
+  failed checks.
+- SQL capability regexes are case-insensitive and cover COPY/INSTALL/LOAD and
+  external readers; runtime policy remains the real boundary.
+- business and budget values must be finite and non-negative.
+
+Also fixed from the P1 list: required-check manifest + evidence/approval digest
+binding; bounded storm group with child events; Jev probability/label
+validation; old-DB summary migration; fingerprint owner invariant and
+transactions; secret/email masking.
+
+Result: **62 passed**. Residual: filesystem/uid confinement, multi-process
+budget and an explicit UTC-midnight test, a real SQL parser/runtime policy,
+cgroup/process-tree cleanup, and a fixer class gate. Re-review pending.
+
 ## Caveats
 
 - The live gateway is the author's Mac decision gateway (Clef-flash); it is

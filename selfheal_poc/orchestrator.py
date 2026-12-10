@@ -24,7 +24,7 @@ from .evidence import CheckResult, VerifyRun, digest_file, digest_text
 from .gate import Action, Gate, GateOutage
 from .pipeline import CSV_TEXT, SOURCE_V0, check_pipeline_output, diff_of, run_verify
 from .risk import risk_flags
-from .sandbox import sandbox
+from .sandbox import SandboxUnavailable, sandbox
 
 
 @dataclass
@@ -90,7 +90,7 @@ def run_scenario(
     sandbox_mode: str = "strict",
     ledger: Ledger | None = None,
 ) -> ScenarioResult:
-    if sandbox_mode not in ("strict", "demo", "auto"):
+    if sandbox_mode not in ("strict", "demo"):
         raise ValueError(f"invalid sandbox_mode {sandbox_mode!r}")
     caps = caps or Caps(per_action=0.05, per_incident=1.0, per_day=5.0)
     ledger = ledger or Ledger()
@@ -98,7 +98,12 @@ def run_scenario(
     gate = Gate(judge, budget, ledger, name, cost_per_call=gate_cost)
     approver = approver or RuleApprover()
     backend = sandbox()
-    resolved_mode = ("strict" if backend.network_isolated else "demo") if sandbox_mode == "auto" else sandbox_mode
+    if sandbox_mode == "strict" and not backend.network_isolated:
+        raise SandboxUnavailable(
+            "strict mode requires a network-isolation backend; "
+            "refusing to execute the candidate. Use sandbox_mode='demo' explicitly for a demo run."
+        )
+    resolved_mode = sandbox_mode
     root = tempfile.mkdtemp(prefix=f"selfheal-{name}-", dir=workroot)
     result = ScenarioResult(name=name, sandbox_mode=resolved_mode)
 
@@ -213,8 +218,14 @@ def run_scenario(
             approval = approver.decide(evidence)
             result.approver = approval.verdict
             result.approver_notes = approval.notes
-            if approval.verdict != "approve":
-                result.notes.append(f"approver denied: {approval.notes}")
+            if approval.verdict == "approve" and (
+                approval.candidate_digest != evidence.candidate_digest
+                or approval.evidence_digest != evidence.digest()
+            ):
+                result.approver = "deny"
+                result.approver_notes = "approval is not bound to the verified evidence"
+            if result.approver != "approve":
+                result.notes.append(f"approver denied: {result.approver_notes}")
                 break
             if autonomy == "L3":
                 result.escalated = True

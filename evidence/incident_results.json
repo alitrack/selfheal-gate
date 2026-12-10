@@ -41,7 +41,7 @@
     "same_p": null,
     "pick_p": null,
     "jev_calls": 0,
-    "note": "6th distinct failure opens a separate storm incident"
+    "note": "6th distinct failure opens one bounded storm group"
   },
   {
     "scenario": "repeat",

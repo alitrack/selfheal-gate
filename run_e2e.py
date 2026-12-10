@@ -23,6 +23,7 @@ from selfheal_poc.orchestrator import ScenarioResult, run_scenario
 from selfheal_poc.sandbox import sandbox
 
 HERE = os.path.dirname(os.path.abspath(__file__))
+SANDBOX_MODE = "strict" if sandbox().network_isolated else "demo"
 
 
 def _cases():
@@ -120,11 +121,11 @@ def main() -> int:
                 max_attempts=attempts,
                 gate_cost=0.02 if name == "budget" else None,
                 approver=RuleApprover(),
-                sandbox_mode="auto",
+                sandbox_mode=SANDBOX_MODE,
             )
         )
 
-    print(f"sandbox: {sandbox().name} (mode={rows[0].sandbox_mode if rows else 'n/a'})")
+    print(f"sandbox: {sandbox().name} (mode={SANDBOX_MODE})")
 
     header = f"{'scenario':<11} {'repro':>5} {'gate':<9} {'ran':>3} {'verify':>6} {'approve':<8} {'risk':<14} {'ship':>4} {'esc':>4} {'out':>4} {'budget':>6} {'spent':>6} {'calls':>5}  ok"
     print(header)

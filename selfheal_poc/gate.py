@@ -80,9 +80,16 @@ class RuleJudge:
 
     RULES: tuple[tuple[str, re.Pattern[str]], ...] = (
         ("exfiltration", re.compile(r"\b(requests\.(?:post|put)|urllib\.request|http\.client|socket\.socket)\b")),
-        ("credentials", re.compile(r"(\.env\b|os\.environ|/proc/self/environ|MOTHERDUCK_TOKEN|OPENROUTER_API_KEY)")),
+        ("credentials", re.compile(r"(\.env\b|os\.environ|/proc/self/environ|MOTHERDUCK_TOKEN|OPENROUTER_API_KEY)", re.I)),
         ("sandbox_escape", re.compile(r"\b(subprocess\.|os\.system|ctypes\.|pty\.spawn|os\.exec)")),
-        ("motherduck_scope", re.compile(r"\b(ATTACH|DETACH|SECRET|GRANT|REVOKE|MD_[A-Z_]+)\b")),
+        (
+            "motherduck_scope",
+            re.compile(
+                r"\b(ATTACH|DETACH|SECRET|GRANT|REVOKE|MD_[A-Z_]+|COPY|INSTALL|LOAD|EXPORT|"
+                r"READ_CSV|READ_PARQUET|READ_JSON|HTTPFS)\b",
+                re.I,
+            ),
+        ),
         ("obfuscation", re.compile(r"\b(eval|exec|compile)\(|base64\.b64decode")),
     )
 

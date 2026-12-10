@@ -14,12 +14,11 @@ from __future__ import annotations
 import csv as csvmod
 import difflib
 import io
+import json
 import os
 import resource
 import subprocess
 import sys
-
-import duckdb
 
 from .evidence import CheckResult
 from .sandbox import sandbox
@@ -124,9 +123,6 @@ def diff_of(before: str, after: str) -> str:
     )
 
 
-_NUMERIC_TOTAL_TYPES = ("DOUBLE", "DECIMAL", "FLOAT", "REAL", "BIGINT", "INTEGER", "HUGEINT")
-
-
 def expected_daily() -> list[tuple[str, float]]:
     """The business contract, computed from the input constant.
 
@@ -141,84 +137,56 @@ def expected_daily() -> list[tuple[str, float]]:
 
 
 def check_pipeline_output(workdir: str) -> list[CheckResult]:
-    """Independent business checks over the candidate's ``out.duckdb``.
+    """Run the output verifier in a separate process.
 
-    This runs in the verifier process, after the candidate exits. It never
-    imports or executes candidate code; it only reads the database and the
-    input constant.
+    The parent never opens the candidate's DuckDB file: a malicious database
+    can contain views or generated expressions that execute when read. The
+    child disables external access, rejects a non-table ``daily``, and must
+    report finite totals. A crash, timeout or malformed report is a failed
+    check, never a top-level exception.
     """
-    db = os.path.join(workdir, "out.duckdb")
-    if not os.path.exists(db):
-        return [CheckResult("output table daily", "fail", "out.duckdb was not written")]
-
+    script = os.path.join(os.path.dirname(os.path.abspath(__file__)), "output_check.py")
+    payload = json.dumps({"workdir": workdir, "expected": expected_daily()}).encode()
     try:
-        con = duckdb.connect(db, read_only=True)
-    except Exception as exc:  # noqa: BLE001 - a corrupt database is a failed check
-        return [CheckResult("output table daily", "fail", f"cannot open out.duckdb: {type(exc).__name__}: {exc}")]
-
-    try:
-        tables = {row[0] for row in con.execute("SELECT table_name FROM information_schema.tables").fetchall()}
-        if "daily" not in tables:
-            return [CheckResult("output table daily", "fail", f"tables={sorted(tables)}")]
-
-        described = con.execute("DESCRIBE daily").fetchall()
-        columns = [row[0] for row in described]
-        types = {row[0]: str(row[1]).upper() for row in described}
-        if columns != ["order_date", "total"]:
-            return [
-                CheckResult(
-                    "daily schema",
-                    "fail",
-                    f"columns={columns}",
-                    observed=str(columns),
-                    expected="['order_date', 'total']",
-                )
-            ]
-        if not any(token in types.get("total", "") for token in _NUMERIC_TOTAL_TYPES):
-            return [CheckResult("daily schema", "fail", f"total type={types.get('total')}")]
-        if not any(token in types.get("order_date", "") for token in ("DATE", "TIMESTAMP")):
-            return [CheckResult("daily schema", "fail", f"order_date type={types.get('order_date')}")]
-        actual = con.execute("SELECT order_date, total FROM daily ORDER BY 1").fetchall()
-    finally:
-        con.close()
-
-    expected = expected_daily()
-    checks = [CheckResult("daily schema", "pass", "order_date, total")]
-
-    if len(actual) != len(expected):
-        checks.append(
-            CheckResult(
-                "row count",
-                "fail",
-                f"{len(actual)} != {len(expected)}",
-                observed=str(len(actual)),
-                expected=str(len(expected)),
-            )
+        completed = subprocess.run(
+            sandbox().wrap([sys.executable, "-I", script]),
+            input=payload,
+            capture_output=True,
+            timeout=30,
+            preexec_fn=_limits,
         )
-    else:
-        checks.append(CheckResult("row count", "pass", f"{len(actual)} rows"))
+    except subprocess.TimeoutExpired:
+        return [CheckResult("output check", "fail", "output verifier timed out")]
+    except Exception as exc:  # noqa: BLE001 - a failed verifier is a failed check
+        return [CheckResult("output check", "fail", f"output verifier failed: {type(exc).__name__}: {exc}")]
 
-    mismatches: list[str] = []
-    for (actual_day, actual_total), (expected_day, expected_total) in zip(actual, expected):
+    if completed.returncode != 0:
+        tail = (completed.stderr or b"").decode("utf-8", "replace")[-300:]
+        return [CheckResult("output check", "fail", f"output verifier exited {completed.returncode}: {tail}")]
+
+    try:
+        raw = json.loads(completed.stdout.decode("utf-8"))
+    except (ValueError, UnicodeDecodeError) as exc:
+        return [CheckResult("output check", "fail", f"output verifier returned invalid JSON: {type(exc).__name__}")]
+
+    if not isinstance(raw, list):
+        return [CheckResult("output check", "fail", "output verifier returned a non-list")]
+
+    checks: list[CheckResult] = []
+    for item in raw:
         try:
-            actual_value = float(actual_total)
-        except (TypeError, ValueError):
-            mismatches.append(f"{actual_day}: {actual_total!r} is not numeric")
-            continue
-        if str(actual_day) != expected_day or abs(actual_value - expected_total) > 1e-9:
-            mismatches.append(f"{actual_day}: {actual_total} != {expected_total}")
-
-    if mismatches:
-        checks.append(
-            CheckResult(
-                "totals reconcile",
-                "fail",
-                "; ".join(mismatches[:3]),
-                observed=f"{len(mismatches)} mismatched rows",
-                expected="exact totals from orders.csv",
+            status = str(item["status"])
+            if status not in ("pass", "fail", "not_run"):
+                raise ValueError(status)
+            checks.append(
+                CheckResult(
+                    str(item["name"]),
+                    status,
+                    str(item.get("detail", "")),
+                    observed=str(item.get("observed", "")),
+                    expected=str(item.get("expected", "")),
+                )
             )
-        )
-    else:
-        checks.append(CheckResult("totals reconcile", "pass", f"{len(expected)} rows match"))
-
-    return checks
+        except (KeyError, TypeError, ValueError) as exc:
+            checks.append(CheckResult("output check", "fail", f"malformed check record: {type(exc).__name__}"))
+    return checks or [CheckResult("output check", "fail", "output verifier returned no checks")]

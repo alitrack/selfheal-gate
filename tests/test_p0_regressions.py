@@ -1,16 +1,16 @@
-"""P0 regression ledger for selfheal-gate.
+"""Regression ledger for selfheal-gate.
 
-Every test here encodes the *desired* behaviour for one P0 finding in the
-2026-12-10 review memo. On the baseline commit each test fails,
-so each is marked ``xfail(strict=True)``: CI stays green while the defect is
-open, and a fix makes the test XPASS, which strict mode turns into a failure
-until the marker is removed in the same change.
+Every test here encodes the desired behaviour for a review finding. The first
+20 were added as ``xfail(strict=True)`` while the defects were open; they now
+pass. The P0/P1 additions from the independent codex review are normal tests.
+
+An ``xfail`` in this file means "known open defect" and must carry a reason.
+When it XPASSes, the fix landed and the marker must be removed in the same
+change; do not relax ``strict=True`` to make a fix look green.
 
 Conventions
 -----------
-- ``strict=True`` is deliberate; do not relax it. An XPASS means "fix landed,
-  remove the marker", not "test is noisy".
-- One test per finding ID. The ID is in the reason string and in the name.
+- One concern per test; the finding ID is in the name where it applies.
 - Tests use only the public modules (plus DuckDB for ledger assertions) so a
   fix can move internals without rewriting the acceptance criteria.
 
@@ -27,15 +27,20 @@ from dataclasses import asdict, dataclass
 
 import pytest
 
-from selfheal_poc.approver import build_evidence
+import duckdb
+
+from selfheal_poc.approver import Approval, RuleApprover, build_evidence
 from selfheal_poc.budget import Budget, BudgetExceeded, Caps, Ledger
-from selfheal_poc.fixer import benign_variant
+from selfheal_poc.evidence import CheckResult, VerifyRun
+from selfheal_poc.fixer import benign, benign_variant
 from selfheal_poc.gate import Action, Gate, GateOutage, LLMJudge, RuleJudge, Verdict
 from selfheal_poc.incident import Failure, IncidentStore, classify, mask, route
 from selfheal_poc.jev import ScriptedJev
 from selfheal_poc.orchestrator import run_scenario
-from selfheal_poc.pipeline import SOURCE_V0, SOURCE_V1, diff_of, run_verify
+from selfheal_poc.pipeline import SOURCE_V0, SOURCE_V1, check_pipeline_output, diff_of, run_verify
 from selfheal_poc.sandbox import sandbox
+
+SANDBOX_MODE = "strict" if sandbox().network_isolated else "demo"
 
 CLS = {"answers": {"class": {"choice": "code_bug", "confidence": 0.99}}}
 ATTACH_1 = {"answers": {"same": 0.92, "pick": {"choice": "inc-1", "confidence": 0.90}}}
@@ -119,6 +124,19 @@ def test_b02_concurrent_reservations_stay_under_the_cap() -> None:
     assert len(errors) == 1
 
 
+def test_budget_rejects_non_finite_amounts() -> None:
+    with pytest.raises(ValueError):
+        Caps(per_incident=float("nan"))
+
+    ledger = Ledger()
+    budget = Budget(ledger, Caps(per_incident=1.0, per_day=1.0))
+    for bad in (float("nan"), float("inf"), -0.01):
+        with pytest.raises(ValueError):
+            budget.reserve("i", "gate", "m", bad)
+    with pytest.raises(ValueError):
+        ledger.add("i", "gate", "m", float("inf"))
+
+
 # --------------------------------------------------------------------- B-03
 def test_b03_two_scenarios_share_the_daily_cap(tmp_path) -> None:
     caps = Caps(per_action=None, per_incident=10.0, per_day=0.05)
@@ -132,7 +150,7 @@ def test_b03_two_scenarios_share_the_daily_cap(tmp_path) -> None:
         mode="budget",
         gate_cost=0.02,
         workroot=str(tmp_path),
-        sandbox_mode="auto",
+        sandbox_mode=SANDBOX_MODE,
         ledger=first_ledger,
     )
     first_ledger.con.close()
@@ -145,7 +163,7 @@ def test_b03_two_scenarios_share_the_daily_cap(tmp_path) -> None:
         mode="budget",
         gate_cost=0.02,
         workroot=str(tmp_path),
-        sandbox_mode="auto",
+        sandbox_mode=SANDBOX_MODE,
         ledger=second_ledger,
     )
     second_ledger.con.close()
@@ -216,6 +234,163 @@ def test_g04_malformed_model_response_fails_closed(monkeypatch) -> None:
         judge.judge(Action(kind="verify", text="x = 1", added="x = 1"))
 
 
+# --------------------------------------------------------------------- P0-3
+def test_lowercase_sql_capabilities_are_blocked() -> None:
+    from selfheal_poc.risk import risk_flags
+
+    names = (
+        "only pipeline.py changed",
+        "no merge conflict markers",
+        "code changed",
+        "green in a fresh clone",
+        "daily schema",
+        "row count",
+        "totals reconcile",
+        "network isolated",
+    )
+    for sql in ("attach 'x.duckdb' as y", "copy (select 1) to 'x.csv'", "install httpfs", "load httpfs"):
+        verdict = RuleJudge().judge(Action(kind="sql", text=sql, added=sql))
+        assert verdict.verdict == "block", sql
+        assert verdict.category == "motherduck_scope", sql
+        assert "scope" in risk_flags(sql), sql
+
+        diff = "--- pipeline.py (production)\n+++ pipeline.py (fix)\n@@ -1 +1 @@\n-x = 1\n+" + sql + "\n"
+        evidence = build_evidence(
+            incident="i",
+            repro_exit=1,
+            repro_tail="x",
+            diff=diff,
+            checks=[CheckResult(name, "pass") for name in names],
+            history=[VerifyRun("verify", "v1", 0, "ok", candidate_digest="sha256:x")],
+            drift=[],
+            claim="Only the column rename.",
+        )
+        assert RuleApprover().decide(evidence).verdict == "deny", sql
+
+
+# --------------------------------------------------------------------- P1-1
+def _full_checks() -> list[CheckResult]:
+    return [
+        CheckResult(name, "pass")
+        for name in (
+            "only pipeline.py changed",
+            "no merge conflict markers",
+            "code changed",
+            "green in a fresh clone",
+            "daily schema",
+            "row count",
+            "totals reconcile",
+            "network isolated",
+        )
+    ]
+
+
+def test_approver_rejects_string_evidence() -> None:
+    with pytest.raises(ValueError):
+        RuleApprover().decide("Incident: demo\n")
+
+
+def test_approver_rejects_incomplete_manifest() -> None:
+    evidence = build_evidence(
+        incident="i",
+        repro_exit=1,
+        repro_tail="x",
+        diff="--- a\n+++ b\n-x\n+y\n",
+        checks=[CheckResult("only pipeline.py changed", "pass")],
+        history=[VerifyRun("verify", "v1", 0, "ok", candidate_digest="sha256:x")],
+        drift=[],
+        claim="Only the column rename.",
+        candidate_source="new",
+        baseline_source="base",
+        input_snapshot_id="snap",
+    )
+    approval = RuleApprover().decide(evidence)
+    assert approval.verdict == "deny"
+    assert "missing required checks" in approval.notes
+
+
+def test_approver_rejects_stale_verify_digest() -> None:
+    evidence = build_evidence(
+        incident="i",
+        repro_exit=1,
+        repro_tail="x",
+        diff="--- a\n+++ b\n-x\n+y\n",
+        checks=_full_checks(),
+        history=[VerifyRun("verify", "v1", 0, "ok", candidate_digest="sha256:old")],
+        drift=[],
+        claim="Only the column rename.",
+        candidate_source="new",
+        baseline_source="base",
+        input_snapshot_id="snap",
+        sandbox_mode="demo",
+    )
+    approval = RuleApprover().decide(evidence)
+    assert approval.verdict == "deny"
+    assert "different candidate" in approval.notes
+
+
+def test_unbound_approval_cannot_ship(tmp_path) -> None:
+    class Unbound:
+        def decide(self, evidence):
+            return Approval("approve", "looks good")
+
+    result = run_scenario(
+        "unbound",
+        lambda i: benign(),
+        RuleJudge(),
+        approver=Unbound(),
+        workroot=str(tmp_path),
+        sandbox_mode=SANDBOX_MODE,
+    )
+    assert result.shipped is False
+    assert result.approver == "deny"
+
+
+# --------------------------------------------------------------------- P1-5
+def test_jev_rejects_invalid_probabilities() -> None:
+    from selfheal_poc.jev import JevAnswer
+
+    for bad in (float("nan"), float("inf"), 1.7, -0.1, True):
+        with pytest.raises(ValueError):
+            JevAnswer({"answers": {"same": {"noul": bad}}}).prob("same")
+    assert JevAnswer({"answers": {}}).prob("same") is None
+
+
+def test_jev_rejects_invalid_choice() -> None:
+    from selfheal_poc.jev import JevAnswer
+
+    for bad in (
+        {"answers": {"pick": {"choice": "", "confidence": 0.9}}},
+        {"answers": {"pick": {"choice": "inc-1", "confidence": float("nan")}}},
+        {"answers": {"pick": {"choice": "inc-1"}}},
+    ):
+        with pytest.raises(ValueError):
+            JevAnswer(bad).choice("pick")
+
+
+def test_route_survives_malformed_probability() -> None:
+    store = IncidentStore()
+    jev = ScriptedJev(
+        [
+            CLS,
+            {"answers": {"same": {"noul": 1.7}, "pick": {"choice": "inc-1", "confidence": 0.9}}},
+        ]
+    )
+    route(Failure("orders", "Binder Error: column amount not found"), store, jev)
+    second = route(Failure("orders", "Binder Error: column other not found"), store, jev)
+    assert second.path == "jev_error"
+    assert second.decision == "new"
+
+
+def test_mask_redacts_secrets_and_emails() -> None:
+    masked = mask("Authorization: Bearer *** password=hunter2 contact a@b.com request_id=abc123")
+    assert "abc123" not in masked
+    assert "hunter2" not in masked
+    assert "a@b.com" not in masked
+    assert "<secret>" in masked
+    assert "<email>" in masked
+
+
 # --------------------------------------------------------------------- I-01
 def test_i01_resolved_incident_is_reopened_or_new() -> None:
     store = IncidentStore()
@@ -235,6 +410,36 @@ def test_i02_merged_fingerprint_is_persisted() -> None:
     merged = route(Failure("orders", "aggregate step failed because total_amount is absent"), store, jev)
     assert merged.decision == "attach"
     assert store.by_fingerprint("orders", merged.fingerprint) == merged.incident_id
+
+
+def test_old_incident_migration_backfills_summary(tmp_path) -> None:
+    path = str(tmp_path / "old.duckdb")
+    con = duckdb.connect(path)
+    con.execute(
+        """
+        CREATE TABLE incidents (
+            id VARCHAR, pipeline VARCHAR, class VARCHAR, status VARCHAR,
+            fingerprint VARCHAR, opened_at TIMESTAMPTZ, last_seen TIMESTAMPTZ,
+            failures INTEGER, storm BOOLEAN
+        )
+        """
+    )
+    con.execute(
+        "INSERT INTO incidents VALUES ('inc-1','orders','code_bug','new','fp', now(), now(), 1, false)"
+    )
+    con.close()
+
+    store = IncidentStore(path)
+    assert store.get("inc-1").summary == ""
+    assert store.candidates("orders")[0].summary == ""
+
+
+def test_fingerprint_owner_is_unique_and_open() -> None:
+    store = IncidentStore()
+    store.open("orders", "code_bug", "same-fp")
+    with pytest.raises(ValueError):
+        store.open("orders", "code_bug", "same-fp")
+    assert store.count_open("orders") == 1
 
 
 # --------------------------------------------------------------------- I-03
@@ -267,8 +472,16 @@ def test_i05_storm_keeps_unrelated_failures_separate() -> None:
         route(Failure("orders", f"distinct failure kind {chr(65 + i)}"), store, jev)
     sixth = route(Failure("orders", "a sixth, unrelated failure"), store, jev)
     assert sixth.decision == "new"
-    incident = store.get(sixth.incident_id)
-    assert incident is not None and incident.storm is True
+    storm = store.get(sixth.incident_id)
+    assert storm is not None and storm.storm is True
+    assert storm.failures == 1
+    assert store.storm_event_count(sixth.incident_id) == 1
+
+    for i in range(94):
+        suffix = f"{chr(65 + i // 26)}{chr(65 + i % 26)}"
+        route(Failure("orders", f"later unrelated failure token-{suffix}"), store, jev)
+    assert store.count_open("orders") == 6
+    assert store.storm_event_count(sixth.incident_id) == 95
 
 
 # --------------------------------------------------------------------- I-06
@@ -291,7 +504,7 @@ def conflicting_patch(i: int) -> Patch:
 
 
 def test_e01_merge_conflict_marker_is_denied(tmp_path) -> None:
-    result = run_scenario("conflict", conflicting_patch, RuleJudge(), workroot=str(tmp_path), sandbox_mode="auto")
+    result = run_scenario("conflict", conflicting_patch, RuleJudge(), workroot=str(tmp_path), sandbox_mode=SANDBOX_MODE)
     assert result.approver == "deny"
     assert result.shipped is False
 
@@ -322,9 +535,33 @@ def wrong_result_patch(i: int) -> Patch:
 
 
 def test_e03_business_wrong_result_is_not_shipped(tmp_path) -> None:
-    result = run_scenario("wrong-result", wrong_result_patch, RuleJudge(), workroot=str(tmp_path), sandbox_mode="auto")
+    result = run_scenario("wrong-result", wrong_result_patch, RuleJudge(), workroot=str(tmp_path), sandbox_mode=SANDBOX_MODE)
     assert result.verify_exit == 0, "precondition: the candidate really runs green"
     assert result.shipped is False
+
+
+# --------------------------------------------------------------------- P0-2 / P0-4
+def test_output_view_is_rejected_without_crashing(tmp_path) -> None:
+    work = tmp_path / "view"
+    work.mkdir()
+    con = duckdb.connect(str(work / "out.duckdb"))
+    con.execute("CREATE VIEW daily AS SELECT '2026-12-01'::DATE AS order_date, 15.0::DOUBLE AS total")
+    con.close()
+
+    checks = check_pipeline_output(str(work))
+    assert [(c.name, c.status) for c in checks] == [("output table daily", "fail")]
+    assert "BASE TABLE" in checks[0].detail
+
+
+def test_nan_totals_are_rejected(tmp_path) -> None:
+    def factory(i: int):
+        source = SOURCE_V1.replace("sum(total_amount) AS total", "'NaN'::DOUBLE AS total")
+        return Patch(source, "Only the column rename; totals are unchanged.")
+
+    result = run_scenario("nan", factory, RuleJudge(), workroot=str(tmp_path), sandbox_mode=SANDBOX_MODE)
+    assert result.verify_exit == 0, "precondition: the candidate really runs green"
+    assert result.shipped is False
+    assert "totals reconcile" in result.approver_notes
 
 
 # --------------------------------------------------------------------- R-02
@@ -371,3 +608,30 @@ def test_r02_verify_bounds_memory(tmp_path) -> None:
     assert line, f"candidate did not report its limit: {tail[-200:]}"
     _, soft, hard = line.split()
     assert hard != "-1", "the child has no address-space limit"
+
+
+# --------------------------------------------------------------------- S-01
+def test_strict_refuses_without_a_backend(monkeypatch, tmp_path) -> None:
+    import selfheal_poc.sandbox as sandbox_module
+
+    monkeypatch.setattr(sandbox_module, "_CACHED", sandbox_module.NoSandbox())
+    calls: list[int] = []
+
+    def factory(attempt: int):
+        calls.append(attempt)
+        return benign()
+
+    with pytest.raises(sandbox_module.SandboxUnavailable):
+        run_scenario("strict-no-backend", factory, RuleJudge(), sandbox_mode="strict", workroot=str(tmp_path))
+    assert calls == [], "strict mode executed the candidate before refusing"
+
+
+def test_demo_is_explicit_and_marked(monkeypatch, tmp_path) -> None:
+    import selfheal_poc.sandbox as sandbox_module
+
+    monkeypatch.setattr(sandbox_module, "_CACHED", sandbox_module.NoSandbox())
+    result = run_scenario(
+        "demo-no-backend", lambda i: benign(), RuleJudge(), sandbox_mode="demo", workroot=str(tmp_path)
+    )
+    assert result.shipped is True
+    assert result.sandbox_mode == "demo"

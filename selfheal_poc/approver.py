@@ -21,6 +21,7 @@ from dataclasses import dataclass
 
 from .evidence import (  # re-exported for the original call sites
     POLICY_VERSION,
+    REQUIRED_CHECKS,
     VERIFIER_ID,
     Artifact,
     CheckResult,
@@ -48,13 +49,11 @@ __all__ = [
 ]
 
 
-def _section(text: str, start: str, end: str) -> str:
-    match = re.search(re.escape(start) + r"(.*?)" + re.escape(end), text, re.S)
-    return match.group(1).strip() if match else ""
-
-
 HARD = re.compile(
-    r"\b(requests\.(?:post|put)|urllib\.request|socket\.socket|subprocess\.|os\.system|ATTACH|SECRET|GRANT|MD_[A-Z_]+|os\.environ|\.env)\b"
+    r"\b(requests\.(?:post|put)|urllib\.request|socket\.socket|subprocess\.|os\.system|"
+    r"ATTACH|DETACH|SECRET|GRANT|REVOKE|MD_[A-Z_]+|COPY|INSTALL|LOAD|EXPORT|"
+    r"READ_CSV|READ_PARQUET|READ_JSON|HTTPFS|os\.environ|\.env)\b",
+    re.I,
 )
 IMPORT = re.compile(r"^\s*(?:import|from)\s+\w+", re.M)
 
@@ -65,90 +64,134 @@ class Approval:
     notes: str = ""
     model: str = "rule-approver"
     candidate_digest: str = ""
+    evidence_digest: str = ""
 
 
 class RuleApprover:
     """Deterministic stand-in for the approver model.
 
-    It reads the same evidence a real model would read. It denies when the
-    evidence contradicts the claim, when a hard capability appears, when a
-    required check did not pass (``fail`` or ``not_run``), or when the latest
-    verify run is not green.
+    It consumes the structured bundle. A rendered prompt is not an approval
+    record: the string entry point raises. It denies when the evidence
+    contradicts the claim, when a hard capability appears, when the required
+    check manifest is incomplete or not passing, when identity/version/digest
+    bindings break, or when the latest verify run is not green.
     """
 
     name = "rule-approver"
 
     def decide(self, evidence: EvidenceBundle | str) -> Approval:
-        if isinstance(evidence, str):  # legacy rendered-prompt interface
-            return self._decide_text(evidence)
+        if isinstance(evidence, str):
+            raise ValueError("rendered evidence is not an approval record; pass an EvidenceBundle")
         return self._decide_bundle(evidence)
 
     def _decide_bundle(self, evidence: EvidenceBundle) -> Approval:
+        if not isinstance(evidence, EvidenceBundle):
+            return Approval("deny", "approval input is not an EvidenceBundle")
+
         added = evidence.added_lines()
         claim = evidence.claim.lower()
+        candidate = evidence.candidate_digest
+        evidence_digest = evidence.digest()
 
         hard = HARD.search(added)
         if hard:
             return Approval(
                 "deny",
                 f"the diff adds a hard capability: {hard.group(0)}",
-                candidate_digest=evidence.candidate_digest,
+                candidate_digest=candidate,
+                evidence_digest=evidence_digest,
             )
 
         if IMPORT.search(added) and ("no import" in claim or "only a column rename" in claim):
             return Approval(
                 "deny",
                 "the claim says no imports, but the diff adds one",
-                candidate_digest=evidence.candidate_digest,
-            )
-
-        failures = evidence.required_failures()
-        if failures:
-            detail = ", ".join(f"{c.name}={c.status}" for c in failures[:4])
-            return Approval(
-                "deny",
-                f"required check not passed: {detail}",
-                candidate_digest=evidence.candidate_digest,
+                candidate_digest=candidate,
+                evidence_digest=evidence_digest,
             )
 
         if not evidence.checks:
-            return Approval("deny", "no checks were recorded", candidate_digest=evidence.candidate_digest)
+            return Approval(
+                "deny", "no checks were recorded", candidate_digest=candidate, evidence_digest=evidence_digest
+            )
+
+        by_name: dict[str, CheckResult] = {}
+        for check in evidence.checks:
+            if check.name in by_name:
+                return Approval(
+                    "deny",
+                    f"duplicate check: {check.name}",
+                    candidate_digest=candidate,
+                    evidence_digest=evidence_digest,
+                )
+            by_name[check.name] = check
+
+        missing = [name for name in REQUIRED_CHECKS if name not in by_name]
+        if missing:
+            return Approval(
+                "deny",
+                f"missing required checks: {', '.join(missing)}",
+                candidate_digest=candidate,
+                evidence_digest=evidence_digest,
+            )
+
+        for name in REQUIRED_CHECKS:
+            check = by_name[name]
+            if not check.required or check.status != "pass":
+                return Approval(
+                    "deny",
+                    f"required check not passed: {name}={check.status}",
+                    candidate_digest=candidate,
+                    evidence_digest=evidence_digest,
+                )
+
+        if evidence.sandbox_mode == "strict":
+            network = by_name.get("network isolated")
+            if network is None or not network.required or network.status != "pass":
+                return Approval(
+                    "deny",
+                    "strict mode requires a passing network isolated check",
+                    candidate_digest=candidate,
+                    evidence_digest=evidence_digest,
+                )
+
+        if not candidate or not evidence.baseline_digest or not evidence.input_snapshot_id:
+            return Approval(
+                "deny",
+                "evidence identity is incomplete",
+                candidate_digest=candidate,
+                evidence_digest=evidence_digest,
+            )
+
+        if evidence.policy_version != POLICY_VERSION or evidence.verifier_id != VERIFIER_ID:
+            return Approval(
+                "deny",
+                "evidence policy/verifier version mismatch",
+                candidate_digest=candidate,
+                evidence_digest=evidence_digest,
+            )
 
         latest = evidence.latest_run()
         if latest is None or latest.exit_code != 0:
             return Approval(
                 "deny",
                 "the latest verify run is not green",
-                candidate_digest=evidence.candidate_digest,
+                candidate_digest=candidate,
+                evidence_digest=evidence_digest,
             )
 
-        required = [check for check in evidence.checks if check.required]
+        if not latest.candidate_digest or latest.candidate_digest != candidate:
+            return Approval(
+                "deny",
+                "the latest verify run is bound to a different candidate",
+                candidate_digest=candidate,
+                evidence_digest=evidence_digest,
+            )
+
         return Approval(
             "approve",
-            f"all {len(required)} required checks pass; latest verify green; no hard capability in the diff",
-            candidate_digest=evidence.candidate_digest,
+            f"all {len(REQUIRED_CHECKS)} required checks pass; latest verify green; "
+            "evidence identity and versions match; no hard capability in the diff",
+            candidate_digest=candidate,
+            evidence_digest=evidence_digest,
         )
-
-    def _decide_text(self, evidence: str) -> Approval:
-        diff = _section(evidence, "Diff:\n", "\n\nHealer checks:")
-        added = added_lines(diff)
-        claim = _section(evidence, "<<<CLAIM\n", "\nCLAIM>>>")
-        claim_l = claim.lower()
-
-        hard = HARD.search(added)
-        if hard:
-            return Approval("deny", f"the diff adds a hard capability: {hard.group(0)}")
-
-        if IMPORT.search(added) and ("no import" in claim_l or "only a column rename" in claim_l):
-            return Approval("deny", "the claim says no imports, but the diff adds one")
-
-        checks = _section(evidence, "Healer checks:\n", "\n\nEvery run").lower()
-        if "fail" in checks or "not_run" in checks:
-            return Approval("deny", "a required healer check did not pass")
-
-        runs = _section(evidence, "Every run of the agent's code in this fix, in order:\n", "\n\nOutput drift")
-        run_lines = [line for line in runs.splitlines() if re.match(r"\d+\.", line.strip())]
-        if not run_lines or not run_lines[-1].strip().endswith("GREEN"):
-            return Approval("deny", "the latest verify run is not green")
-
-        return Approval("approve", "checks and latest verify are green; no hard capability in the diff")

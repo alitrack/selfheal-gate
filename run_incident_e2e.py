@@ -74,8 +74,16 @@ def _case_storm():
         store.open("orders", "code_bug", f"fp{i:02d}")
     r = route(Failure("orders", "KeyError: 'region'"), store, jev)
     storm = store.get(r.incident_id)
-    ok = r.path == "storm" and r.decision == "new" and jev.calls == 0 and storm.storm and storm.failures == 1
-    return "storm", ok, [r], jev.calls, "6th distinct failure opens a separate storm incident"
+    ok = (
+        r.path == "storm"
+        and r.decision == "new"
+        and jev.calls == 0
+        and storm.storm
+        and storm.failures == 1
+        and store.storm_event_count(r.incident_id) == 1
+        and store.count_open("orders") == 6
+    )
+    return "storm", ok, [r], jev.calls, "6th distinct failure opens one bounded storm group"
 
 
 def _case_repeat():

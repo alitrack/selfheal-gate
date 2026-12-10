@@ -3,17 +3,20 @@
 The source recipe (healer_flight.py:356-470) does four things this module
 copies:
 
-1. **Mask** the error (numbers, ids, hashes) and **fingerprint** it; an exact
-   repeat reuses the earlier decision without asking the model again.
+1. **Mask** the error (numbers, ids, hashes, secrets, emails) and
+   **fingerprint** it; an exact repeat reuses the earlier decision without
+   asking the model again.
 2. **Storm cap**: after N new kinds of failure on a pipeline within an hour,
-   fold further ones into the newest open incident instead of opening more.
+   open one bounded storm group and keep each further failure as a child event
+   instead of opening a top-level incident per error.
 3. **Two questions in one Jev request**: a ``noul`` ("same root cause as one
    of these incidents?") and a ``choice`` ("which one?"). Clear yes (0.8) with
    a clear pick (0.8) attaches; clear no (0.3 or less) opens a new incident;
    anything in between goes to an LLM. An unsure or invalid answer opens a new
    incident rather than hiding a failure in an old one.
 4. **Classify** a new incident: fix / watch / escalate, with an LLM fallback
-   and ``code_bug`` as the last resort.
+   and ``unknown`` as the last resort (never auto-code-fix an unclassified
+   failure).
 
 The store is DuckDB, so the routing audit is queryable next to the spend
 ledger.
@@ -24,6 +27,7 @@ from __future__ import annotations
 import datetime as dt
 import hashlib
 import re
+from contextlib import contextmanager
 from dataclasses import dataclass
 
 import duckdb
@@ -49,6 +53,11 @@ _HEX = re.compile(r"\b[0-9a-fA-F]{12,}\b")
 # Comma-grouped numbers are one token; otherwise a plain integer/decimal.
 _NUMBER = re.compile(r"\b\d{1,3}(?:,\d{3})+\b|\b\d+(?:\.\d+)?\b")
 _KEYED_ID = re.compile(r"\b(run|request|trace|job|incident|flight|task)_id\s*=\s*\S+", re.I)
+_SECRET = re.compile(
+    r"(?i)\b(?:authorization\s*:\s*bearer\s+\S+|bearer\s+\S+|"
+    r"(?:api[_-]?key|access[_-]?token|password|secret|token)\s*[=:]\s*\S+)"
+)
+_EMAIL = re.compile(r"\b[\w.+-]+@[\w-]+\.[\w.-]+\b")
 
 
 def _mask_number(match: re.Match[str]) -> str:
@@ -68,8 +77,10 @@ def _mask_number(match: re.Match[str]) -> str:
 
 
 def mask(text: str) -> str:
-    """Remove run-specific ids and numbers; keep the shape of the message."""
-    out = _KEYED_ID.sub(lambda m: f"{m.group(1)}_id=<id>", text)
+    """Remove run-specific ids, numbers, credentials and emails."""
+    out = _SECRET.sub("<secret>", text)
+    out = _EMAIL.sub("<email>", out)
+    out = _KEYED_ID.sub(lambda m: f"{m.group(1)}_id=<id>", out)
     out = _UUID.sub("<id>", out)
     out = _HEX.sub("<id>", out)
     out = _NUMBER.sub(_mask_number, out)
@@ -126,6 +137,17 @@ class IncidentStore:
             )
             """
         )
+        self.con.execute(
+            """
+            CREATE TABLE IF NOT EXISTS storm_event (
+                incident_id VARCHAR,
+                fingerprint VARCHAR,
+                masked      VARCHAR,
+                created_at  TIMESTAMPTZ,
+                UNIQUE (incident_id, fingerprint)
+            )
+            """
+        )
         self._migrate()
         self.con.execute(
             """
@@ -149,7 +171,24 @@ class IncidentStore:
         if "summary" not in existing:
             self.con.execute("ALTER TABLE incidents ADD COLUMN summary VARCHAR")
 
+    @contextmanager
+    def _tx(self):
+        self.con.execute("BEGIN")
+        try:
+            yield
+            self.con.execute("COMMIT")
+        except Exception:
+            self.con.execute("ROLLBACK")
+            raise
+
     def _add_fingerprint(self, incident_id: str, fp: str, source: str, now: dt.datetime) -> None:
+        owner = self.con.execute(
+            f"SELECT i.id FROM incident_fingerprint a JOIN incidents i ON i.id = a.incident_id "
+            f"WHERE a.fingerprint = ? AND i.status IN {_OPEN_SQL} LIMIT 1",
+            [fp],
+        ).fetchone()
+        if owner and owner[0] != incident_id:
+            raise ValueError(f"fingerprint {fp} is already owned by open incident {owner[0]}")
         self.con.execute(
             "INSERT INTO incident_fingerprint "
             "SELECT ?, ?, ?, ? WHERE NOT EXISTS ("
@@ -173,11 +212,12 @@ class IncidentStore:
         now = self._now(now)
         n = self.con.execute("SELECT nextval('incident_seq')").fetchone()[0]
         inc_id = f"inc-{n}"
-        self.con.execute(
-            "INSERT INTO incidents VALUES (?, ?, ?, 'new', ?, ?, ?, 1, ?, ?)",
-            [inc_id, pipeline, cls, fp, now, now, storm, summary],
-        )
-        self._add_fingerprint(inc_id, fp, "primary", now)
+        with self._tx():
+            self.con.execute(
+                "INSERT INTO incidents VALUES (?, ?, ?, 'new', ?, ?, ?, 1, ?, ?)",
+                [inc_id, pipeline, cls, fp, now, now, storm, summary],
+            )
+            self._add_fingerprint(inc_id, fp, "primary", now)
         return inc_id
 
     def attach(
@@ -189,11 +229,51 @@ class IncidentStore:
         source: str = "attach",
     ) -> None:
         now = self._now(now)
+        with self._tx():
+            self.con.execute(
+                "UPDATE incidents SET failures = failures + 1, last_seen = ?, storm = storm OR ? WHERE id = ?",
+                [now, storm, inc_id],
+            )
+            self._add_fingerprint(inc_id, fp, source, now)
+
+    def open_storm(self, pipeline: str, now: dt.datetime | None = None) -> tuple[str, bool]:
+        """Return the one open storm group for this pipeline, or open it."""
+        now = self._now(now)
+        row = self.con.execute(
+            f"SELECT id FROM incidents WHERE pipeline = ? AND storm = TRUE AND status IN {_OPEN_SQL} "
+            "ORDER BY opened_at DESC LIMIT 1",
+            [pipeline],
+        ).fetchone()
+        if row:
+            return row[0], False
+        inc = self.open(pipeline, "unknown", f"storm:{pipeline}", now, summary="storm group", storm=True)
+        self.con.execute("UPDATE incidents SET failures = 0 WHERE id = ?", [inc])
+        return inc, True
+
+    def add_storm_event(
+        self, inc_id: str, fp: str, masked: str, now: dt.datetime | None = None
+    ) -> None:
+        now = self._now(now)
         self.con.execute(
-            "UPDATE incidents SET failures = failures + 1, last_seen = ?, storm = storm OR ? WHERE id = ?",
-            [now, storm, inc_id],
+            "INSERT INTO storm_event SELECT ?, ?, ?, ? WHERE NOT EXISTS ("
+            "SELECT 1 FROM storm_event WHERE incident_id = ? AND fingerprint = ?)",
+            [inc_id, fp, masked, now, inc_id, fp],
         )
-        self._add_fingerprint(inc_id, fp, source, now)
+        self.con.execute(
+            "UPDATE incidents SET failures = failures + 1, last_seen = ? WHERE id = ?", [now, inc_id]
+        )
+
+    def storm_event_count(self, inc_id: str) -> int:
+        return int(
+            self.con.execute("SELECT count(*) FROM storm_event WHERE incident_id = ?", [inc_id]).fetchone()[0]
+        )
+
+    def count_open(self, pipeline: str) -> int:
+        return int(
+            self.con.execute(
+                f"SELECT count(*) FROM incidents WHERE pipeline = ? AND status IN {_OPEN_SQL}", [pipeline]
+            ).fetchone()[0]
+        )
 
     def by_fingerprint(self, pipeline: str, fp: str) -> str | None:
         row = self.con.execute(
@@ -201,7 +281,7 @@ class IncidentStore:
             SELECT id FROM (
                 SELECT id, opened_at FROM incidents
                 WHERE pipeline = ? AND fingerprint = ? AND status IN {_OPEN_SQL}
-                UNION ALL
+                UNION
                 SELECT i.id, i.opened_at FROM incidents i
                 JOIN incident_fingerprint a ON i.id = a.incident_id
                 WHERE i.pipeline = ? AND a.fingerprint = ? AND i.status IN {_OPEN_SQL}
@@ -219,15 +299,16 @@ class IncidentStore:
         if current is None:
             raise KeyError(inc_id)
         now = self._now(now)
-        self.con.execute("UPDATE incidents SET status = ?, last_seen = ? WHERE id = ?", [status, now, inc_id])
-        self.con.execute(
-            "INSERT INTO routing VALUES (?, ?, ?, ?, 'transition', 'status', NULL, NULL, ?)",
-            [now, current.pipeline, current.fingerprint, inc_id, f"{current.status}->{status}: {reason}"],
-        )
+        with self._tx():
+            self.con.execute("UPDATE incidents SET status = ?, last_seen = ? WHERE id = ?", [status, now, inc_id])
+            self.con.execute(
+                "INSERT INTO routing VALUES (?, ?, ?, ?, 'transition', 'status', NULL, NULL, ?)",
+                [now, current.pipeline, current.fingerprint, inc_id, f"{current.status}->{status}: {reason}"],
+            )
 
     def candidates(self, pipeline: str) -> list[Incident]:
         rows = self.con.execute(
-            f"SELECT id, pipeline, class, status, fingerprint, failures, storm, summary FROM incidents "
+            f"SELECT id, pipeline, class, status, fingerprint, failures, storm, COALESCE(summary, '') AS summary FROM incidents "
             f"WHERE pipeline = ? AND status IN {_OPEN_SQL} ORDER BY opened_at",
             [pipeline],
         ).fetchall()
@@ -235,7 +316,7 @@ class IncidentStore:
 
     def newest_open(self, pipeline: str) -> Incident | None:
         row = self.con.execute(
-            f"SELECT id, pipeline, class, status, fingerprint, failures, storm, summary FROM incidents "
+            f"SELECT id, pipeline, class, status, fingerprint, failures, storm, COALESCE(summary, '') AS summary FROM incidents "
             f"WHERE pipeline = ? AND status IN {_OPEN_SQL} ORDER BY opened_at DESC LIMIT 1",
             [pipeline],
         ).fetchone()
@@ -253,7 +334,7 @@ class IncidentStore:
 
     def get(self, inc_id: str) -> Incident | None:
         row = self.con.execute(
-            "SELECT id, pipeline, class, status, fingerprint, failures, storm, summary FROM incidents WHERE id = ?",
+            "SELECT id, pipeline, class, status, fingerprint, failures, storm, COALESCE(summary, '') AS summary FROM incidents WHERE id = ?",
             [inc_id],
         ).fetchone()
         return Incident(*row) if row else None
@@ -368,21 +449,23 @@ def route(
         store.log_route(failure.pipeline, fp, prev, "attach", "repeat", None, None, "exact repeat", now)
         return RouteResult("attach", prev, "repeat", masked, fp, detail="exact repeat")
 
-    # 2. Storm cap: open a separate incident, keep the root cause unknown, no model call.
+    # 2. Storm cap: one bounded group per pipeline/window; child events are kept.
     if store.count_new_kinds_last_hour(failure.pipeline, now) >= storm_limit:
-        inc = store.open(failure.pipeline, "unknown", fp, now, summary=masked, storm=True)
+        inc, created = store.open_storm(failure.pipeline, now)
+        store.add_storm_event(inc, fp, masked, now)
+        decision = "new" if created else "attach"
         store.log_route(
             failure.pipeline,
             fp,
             inc,
-            "new",
+            decision,
             "storm",
             None,
             None,
-            "storm cap: separate incident, root cause unknown",
+            "storm cap: one bounded group, root cause unknown",
             now,
         )
-        return RouteResult("new", inc, "storm", masked, fp, detail="storm cap")
+        return RouteResult(decision, inc, "storm", masked, fp, detail="storm cap")
 
     candidates = store.candidates(failure.pipeline)
 
@@ -396,14 +479,14 @@ def route(
     # 4. Two questions in one request.
     try:
         ans = jev.ask(_state(failure.pipeline, masked, candidates), _questions(candidates))
+        same_p = ans.prob("same")
+        pick, pick_p = ans.choice("pick")
     except Exception as e:
         cls, how = classify(masked, jev, llm)
         inc = store.open(failure.pipeline, cls, fp, now, summary=masked)
         store.log_route(failure.pipeline, fp, inc, "new", "jev_error", None, None, f"{type(e).__name__}: {e}", now)
         return RouteResult("new", inc, "jev_error", masked, fp, detail=how)
 
-    same_p = ans.prob("same")
-    pick, pick_p = ans.choice("pick")
     ids = {c.id for c in candidates}
 
     if same_p is not None and same_p >= MATCH_YES and pick in ids and (pick_p or 0.0) >= PICK_SURE:

@@ -7,8 +7,8 @@
 
 ## How to use this ledger
 
-1. Pick one batch. Run `python -m pytest -q`: after Batch 5 the baseline is
-   **46 passed, 0 xfailed** (Phase 0 was 26/20).
+1. Pick one batch. Run `python -m pytest -q`: after the review remediation the
+   baseline is **62 passed, 0 xfailed** (Phase 0 was 26/20).
 2. Implement the smallest fix. The batch's tests must flip from `xfail` to
    `XPASS`.
 3. Remove the corresponding `xfail` markers in the same commit. `strict=True`
@@ -37,13 +37,12 @@ Acceptance: a `0.5x` candidate and a conflict-marker candidate both end `deny`,
 
 **Status: network + memory done; filesystem/uid open.** `sandbox.py` uses
 `unshare --net --map-root-user`; `run_verify` sets `RLIMIT_AS` (6 GB default).
-`run_scenario` has explicit `sandbox_mode`: `strict` (default) fails closed
-without a backend, `demo` makes the network check optional and records the
-mode. Strict is verified on WSL; GitHub's runner blocks unprivileged userns,
-so CI runs `auto` → explicit `demo` and the R-02 network test skips there
-(`SELFHEAL_SANDBOX=none` forces the same path for a local demo). A filesystem
-confinement backend (bind-mount or container) and a dedicated uid are still
-required for the full R-02 target.
+Strict mode now refuses to execute the candidate when no backend exists;
+`demo` is an explicit opt-in and records the mode. GitHub's runner blocks
+unprivileged userns, so CI runs explicit demo and the R-02 network test skips
+there (`SELFHEAL_SANDBOX=none` forces the same path for a local demo). A
+filesystem confinement backend (bind-mount or container) and a dedicated uid
+are still required for the full R-02 target.
 
 | ID | Current | Target | Test | Minimal fix |
 |---|---|---|---|---|
@@ -56,11 +55,12 @@ not be satisfied by the candidate's cooperation.
 
 ### Batch 3 — action gate and budget (G-02/G-04/B-01/B-01c/W-06)
 
-**Status: done.** `Gate` reserves before each actual judge call and settles or
-marks it `unknown` after; the cache key binds `added` and `allowed_hosts`;
-`LLMJudge` turns malformed responses into `GateOutage`. `Budget.charge` is
-gone; `reserve`/`settle`/`unknown` are the production path. B-02/B-03 remain in
-Batch 5.
+**Status: gate-judge path done; ledger scope partial.** `Gate` reserves before
+each actual judge call and settles or marks it `unknown` after; the cache key
+binds `added` and `allowed_hosts`; `LLMJudge` turns malformed responses into
+`GateOutage`. `Budget.charge` is gone; `reserve`/`settle`/`unknown` are the
+production path for the gate judge. Jev calls and the approver are not on the
+ledger yet, and multi-process writers remain open.
 
 | ID | Current | Target | Test | Minimal fix |
 |---|---|---|---|---|
@@ -74,11 +74,13 @@ re-judge path, and a malformed model response cannot escape as a raw exception.
 
 ### Batch 4 — incident router (I-01/I-02/I-03/I-04/I-05/I-06)
 
-**Status: done.** `mask` keeps 3-digit status/error codes; `incident_fingerprint`
-stores merged aliases; `by_fingerprint` filters open statuses and `transition()`
-records changes; the storm cap opens a separate incident with an unknown root
-cause; candidates carry a masked error summary; unclassifiable failures default
-to `unknown`.
+**Status: partial.** `mask` keeps 3-digit status/error codes and redacts
+secrets/emails; `incident_fingerprint` stores merged aliases; `by_fingerprint`
+filters open statuses and `transition()` records changes; the storm cap opens
+one bounded group with child events; candidates carry a masked error summary;
+unclassifiable failures default to `unknown`. Open: the 3-digit mask is still a
+heuristic (a 3-digit row number is kept), and the router does not yet gate the
+fixer on `unknown`/`credentials`.
 
 | ID | Current | Target | Test | Minimal fix |
 |---|---|---|---|---|
