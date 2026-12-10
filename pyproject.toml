@@ -1,0 +1,10 @@
+[project]
+name = "selfheal-gate-poc"
+version = "0.1.0"
+description = "A runnable extraction of the action gate, evidence-based approval and three-tier budget from MotherDuck's self-healing-flights cookbook"
+requires-python = ">=3.12"
+dependencies = ["duckdb>=2.0"]
+
+[tool.pytest.ini_options]
+pythonpath = ["."]
+testpaths = ["tests"]
