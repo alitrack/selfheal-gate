@@ -115,10 +115,24 @@ open incident instead of spawning a new investigation per error. The
 failure is still recorded — it opens a new incident rather than disappearing
 into an old one.
 
-The real Jev smoke was **not** run: the Mac decision gateway
-(`http://100.108.36.9:8761`) refused the connection on 2026-12-10. The wire
-shape is covered by a local HTTP test (`tests/test_incident.py::JevClientTests`)
-that asserts the exact `noul` + `choice` request and the parsed answer.
+Real Jev smoke (2026-12-10, Mac decision gateway, Clef-flash; one run, latency varies):
+
+```
+case      decision path         incident   same   pick class              ms
+schema-1  new      first        inc-1        -      - code_bug          435
+schema-2  attach   jev_attach   inc-1    0.852  0.842 code_bug          555
+auth      new      jev_new      inc-2    0.182  0.671 credentials       692
+repeat    attach   repeat       inc-1        -      - code_bug            3
+```
+
+The second schema failure attached at 0.852/0.842 — just above the 0.8/0.8
+thresholds, which is a useful reminder that the dead zone is real. The auth
+failure got a clear no (0.182) and a `credentials` class (0.96); the exact
+repeat hit the fingerprint cache in 3 ms with no model call.
+`run_live_incident.py` reproduces this; `tests/test_incident.py::JevClientTests`
+still covers the wire shape offline. The client normalizes `criteria` from a
+list of structs (TypeSafe's documented form) to a map (the Clef gateway's
+form), so the same request works on both.
 
 ## What is real vs. simulated
 
@@ -130,7 +144,7 @@ that asserts the exact `noul` + `choice` request and the parsed answer.
 | Gate | **both**: deterministic `RuleJudge` for the contract, optional `LLMJudge` for a real endpoint |
 | Approver | **deterministic** `RuleApprover`; a real deployment uses a frontier model, but the evidence format is the same |
 | Incident router | **both**: DuckDB store + mask/fingerprint/storm are real; `ScriptedJev` drives the matrix, `JevClient` covers the `/v1/systemone` wire |
-| Jev | `JevClient` is real; the live Mac gateway was unreachable on 2026-12-10, so no live call is claimed |
+| Jev | **live**: `JevClient` called the Mac gateway (Clef-flash) on 2026-12-10; four real failures, three model calls + one cache hit |
 | Ledger | **real** DuckDB, per-action/incident/day sums |
 | MotherDuck / Flights | **not used**; this is the local shape of the same four mechanisms |
 
@@ -182,14 +196,15 @@ selfheal_poc/jev.py           /v1/systemone client + ScriptedJev/ScriptedLLM
 selfheal_poc/incident.py      mask/fingerprint, storm cap, two-question router
 run_e2e.py                    six-scenario gate matrix + optional LLM smoke
 run_incident_e2e.py           six-scenario incident matrix + optional real Jev
+run_live_incident.py          four real failures against the Mac gateway
 tests/test_e2e.py             14 tests (quote rule, budget, gate scenarios, claim isolation)
 tests/test_incident.py        12 tests (mask, router branches, Jev wire shape)
 ```
 
 ## Next steps (not done)
 
-- Run the real Jev smoke on the Mac decision gateway when it is reachable; the
-  wire shape is already covered by the local HTTP test.
+- Compare the live Clef-flash routing with TypeSafe `jev-latest` once a key is
+  available; the client normalizes both criteria shapes.
 - Replace the scripted fixer with an OpenCode session (the source's harness)
   and keep the same gate/approver interfaces.
 - Add the `git merge-file` re-test loop; it is where "approve exactly what

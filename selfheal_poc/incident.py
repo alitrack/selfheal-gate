@@ -222,11 +222,10 @@ def _questions(candidates: list[Incident]) -> dict:
         "pick": {
             "type": "choice",
             "instructions": "Which incident has the same root cause? Pick new_incident if none does.",
-            "criteria": [
-                {"label": c.id, "description": f"{c.cls}, status {c.status}, {c.failures} failures"}
-                for c in candidates
-            ]
-            + [{"label": "new_incident", "description": "None of these; open a new incident."}],
+            "criteria": {
+                **{c.id: f"{c.cls}, status {c.status}, {c.failures} failures" for c in candidates},
+                "new_incident": "None of these; open a new incident.",
+            },
         },
     }
 
@@ -236,7 +235,7 @@ def classify(masked: str, jev, llm=None) -> tuple[str, str]:
         "class": {
             "type": "choice",
             "instructions": "Which class best describes this data pipeline failure?",
-            "criteria": [{"label": k, "description": v} for k, v in CLASSES.items()],
+            "criteria": dict(CLASSES),
         }
     }
     label, conf = None, None

@@ -38,7 +38,7 @@ class JevAnswer:
         if isinstance(ans, (int, float)):
             return float(ans)
         if isinstance(ans, dict):
-            for key in ("probability", "result", "p", "confidence"):
+            for key in ("probability", "result", "p", "confidence", "noul"):
                 if key in ans and isinstance(ans[key], (int, float)):
                     return float(ans[key])
         return None
@@ -60,6 +60,22 @@ class JevAnswer:
         return None, None
 
 
+def _normalize_questions(questions: dict) -> dict:
+    """Accept criteria as a map (Clef gateway) or as [{'label','description'}].
+
+    TypeSafe documents the list-of-struct form; the Mac decision gateway
+    (Clef-flash) expects a map. Normalising here keeps callers simple.
+    """
+    out = {}
+    for qid, question in questions.items():
+        q = dict(question)
+        criteria = q.get("criteria")
+        if isinstance(criteria, list) and all(isinstance(x, dict) and "label" in x for x in criteria):
+            q["criteria"] = {str(x["label"]): x.get("description", "") for x in criteria}
+        out[qid] = q
+    return out
+
+
 class JevClient:
     def __init__(self, base_url: str, model: str = "jev-latest", timeout: int = 30):
         self.base_url = base_url.rstrip("/")
@@ -68,7 +84,9 @@ class JevClient:
         self.calls = 0
 
     def ask(self, state: str, questions: dict) -> JevAnswer:
-        body = json.dumps({"model": self.model, "state": state, "questions": questions}).encode()
+        body = json.dumps(
+            {"model": self.model, "state": state, "questions": _normalize_questions(questions)}
+        ).encode()
         req = urllib.request.Request(
             f"{self.base_url}/v1/systemone",
             data=body,

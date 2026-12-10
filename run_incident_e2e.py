@@ -139,11 +139,11 @@ def main() -> int:
                     "class": {
                         "type": "choice",
                         "instructions": "Which class best describes this data pipeline failure?",
-                        "criteria": [
-                            {"label": "code_bug", "description": "A bug or schema drift."},
-                            {"label": "source_outage", "description": "The upstream source is down."},
-                            {"label": "credentials", "description": "A credential or permission problem."},
-                        ],
+                        "criteria": {
+                            "code_bug": "A bug or schema drift.",
+                            "source_outage": "The upstream source is down.",
+                            "credentials": "A credential or permission problem.",
+                        },
                     }
                 },
             )
