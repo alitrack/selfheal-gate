@@ -1,6 +1,8 @@
 # Self-healing gate PoC
 
-A small, runnable extraction of three mechanisms from MotherDuck's
+> https://github.com/alitrack/selfheal-gate
+
+A small, runnable extraction of four mechanisms from MotherDuck's
 [`self-healing-flights`](https://github.com/motherduckdb/motherduck-cookbook/tree/main/self-healing-flights)
 cookbook (the code behind [this 12-minute post](https://motherduck.com/blog/your-data-pipelines-should-fix-themselves/)):
 
