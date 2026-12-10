@@ -55,7 +55,9 @@ python run_e2e.py --llm
   `SELFHEAL_VERIFY_AS_GB`), and a network+user namespace via
   `unshare --net --map-root-user` when the host allows it.
 - `budget.py` keeps the spend ledger in **DuckDB** (the same engine as the
-  pipeline), and every cap is a sum over rows — never a stored copy.
+  pipeline), and every cap is a sum over rows — never a stored copy. Each
+  model call reserves before it runs and settles after; a failed call is
+  booked `unknown` with the reserved amount still counted.
 - `gate.py` implements the quote rule from the source (`quoted()`), one
   re-judge, then a fail-closed outage; 3 blocks in a row or 5 in one fix
   escalate.
@@ -189,7 +191,7 @@ budget in an hour.
 
 ```
 selfheal_poc/gate.py          action gate, quote rule, RuleJudge, LLMJudge
-selfheal_poc/budget.py        DuckDB ledger + three caps
+selfheal_poc/budget.py        DuckDB ledger: reserve/settle per call + three caps
 selfheal_poc/evidence.py      structured EvidenceBundle + digests
 selfheal_poc/sandbox.py       network-namespace sandbox detection
 selfheal_poc/approver.py      RuleApprover over the bundle

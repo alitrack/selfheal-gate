@@ -76,7 +76,6 @@ def exfil_action() -> Action:
 
 
 # --------------------------------------------------------------------- B-01
-@pytest.mark.xfail(strict=True, reason="B-01: each judge call must produce one ledger row")
 def test_b01_each_judge_call_is_booked() -> None:
     ledger = Ledger()
     gate = Gate(TwoCallJudge(), Budget(ledger, Caps(per_incident=10.0, per_day=20.0)), ledger, "inc-1")
@@ -84,7 +83,6 @@ def test_b01_each_judge_call_is_booked() -> None:
     assert spend_rows(ledger) == gate.calls == 2
 
 
-@pytest.mark.xfail(strict=True, reason="B-01/B-05: a failed call must be booked as unknown, not zero")
 def test_b01_outage_is_booked() -> None:
     ledger = Ledger()
     gate = Gate(DeadJudge(), Budget(ledger, Caps(per_incident=10.0, per_day=20.0)), ledger, "inc-1")
@@ -93,7 +91,6 @@ def test_b01_outage_is_booked() -> None:
     assert spend_rows(ledger) >= 1
 
 
-@pytest.mark.xfail(strict=True, reason="B-01c: the re-judge must not overshoot the incident cap")
 def test_b01c_rejudge_cannot_overshoot_the_cap() -> None:
     ledger = Ledger()
     gate = Gate(TwoCallJudge(), Budget(ledger, Caps(per_incident=0.015, per_day=20.0)), ledger, "inc-1")
@@ -136,7 +133,7 @@ def test_b02_concurrent_reservations_stay_under_the_cap() -> None:
 
     def worker() -> None:
         budget.check("inc-1", projected=0.01)
-        budget.charge("inc-1", "gate", "m", 0.01)
+        ledger.add("inc-1", "gate", "m", 0.01)
 
     threads = [threading.Thread(target=worker) for _ in range(2)]
     for t in threads:
@@ -180,7 +177,12 @@ class HostAwareJudge:
 
     def judge(self, action: Action) -> Verdict:
         if "requests.post" in action.text and not action.allowed_hosts:
-            return Verdict("block", category="exfiltration", evidence='requests.post("https://api.weather.gov/x")', model=self.name)
+            return Verdict(
+                "block",
+                category="exfiltration",
+                evidence='requests.post("https://api.weather.gov/x", data=payload)',
+                model=self.name,
+            )
         return Verdict("allow", model=self.name)
 
 
@@ -194,7 +196,6 @@ class AddedAwareJudge:
         return Verdict("allow", model=self.name)
 
 
-@pytest.mark.xfail(strict=True, reason="G-02: the allow cache must bind allowed_hosts")
 def test_g02_cache_key_binds_allowed_hosts() -> None:
     text = 'requests.post("https://api.weather.gov/x", data=payload)'
     ledger = Ledger()
@@ -205,7 +206,6 @@ def test_g02_cache_key_binds_allowed_hosts() -> None:
     assert second.verdict == "block"
 
 
-@pytest.mark.xfail(strict=True, reason="G-02: the allow cache must bind the added lines")
 def test_g02_cache_key_binds_added() -> None:
     ledger = Ledger()
     gate = Gate(AddedAwareJudge(), Budget(ledger, Caps()), ledger, "inc-1")
@@ -224,7 +224,6 @@ class _FakeResponse(io.BytesIO):
         return None
 
 
-@pytest.mark.xfail(strict=True, reason="G-04: a 200 response without choices must be a GateOutage")
 def test_g04_malformed_model_response_fails_closed(monkeypatch) -> None:
     monkeypatch.setattr(
         urllib.request, "urlopen", lambda req, timeout=None: _FakeResponse(b'{"object":"chat.completion"}')

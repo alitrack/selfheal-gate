@@ -112,6 +112,19 @@ mode is verified on WSL with `unshare-net-user`. `SELFHEAL_SANDBOX=none` forces
 the demo path. Filesystem confinement and a dedicated uid remain open (R-02 is
 only partly done).
 
+## Update — Batch 3 landed
+
+`budget.py` now gives every actual judge call a `reserve` before the call and a
+`settle` (or `unknown`) after it; the ledger schema carries `call_id`/`status`
+and migrates old files. `RuleJudge`/`LLMJudge` paths both go through the same
+accounting, so the re-judge books two rows and a failed call is never zero.
+`Gate._key` binds `added` and `allowed_hosts`, and `LLMJudge` rejects malformed
+envelopes, non-object JSON, invalid verdicts/categories, and non-string content
+as `GateOutage`.
+
+Result: **37 passed, 9 xfailed**; the B-01/B-01c/G-02/G-04 tests pass without
+markers. Local strict mode and the live Qwen smoke both pass.
+
 ## Caveats
 
 - The live gateway is the author's Mac decision gateway (Clef-flash); it is

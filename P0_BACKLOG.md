@@ -7,8 +7,8 @@
 
 ## How to use this ledger
 
-1. Pick one batch. Run `python -m pytest -q`: after Batch 2 the baseline is
-   **31 passed, 15 xfailed** (Phase 0 was 26/20).
+1. Pick one batch. Run `python -m pytest -q`: after Batch 3 the baseline is
+   **37 passed, 9 xfailed** (Phase 0 was 26/20).
 2. Implement the smallest fix. The batch's tests must flip from `xfail` to
    `XPASS`.
 3. Remove the corresponding `xfail` markers in the same commit. `strict=True`
@@ -55,6 +55,12 @@ probe reports a finite hard limit. This is a security boundary: the test must
 not be satisfied by the candidate's cooperation.
 
 ### Batch 3 — action gate and budget (G-02/G-04/B-01/B-01c/W-06)
+
+**Status: done.** `Gate` reserves before each actual judge call and settles or
+marks it `unknown` after; the cache key binds `added` and `allowed_hosts`;
+`LLMJudge` turns malformed responses into `GateOutage`. `Budget.charge` is
+gone; `reserve`/`settle`/`unknown` are the production path. B-02/B-03 remain in
+Batch 5.
 
 | ID | Current | Target | Test | Minimal fix |
 |---|---|---|---|---|
