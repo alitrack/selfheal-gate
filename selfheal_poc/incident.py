@@ -118,7 +118,6 @@ class IncidentStore:
     def __init__(self, path: str = ":memory:") -> None:
         self.con = duckdb.connect(path)
         self.con.execute("SET TimeZone = 'UTC'")
-        self.con.execute("CREATE SEQUENCE IF NOT EXISTS incident_seq START 1")
         self.con.execute(
             """
             CREATE TABLE IF NOT EXISTS incidents (

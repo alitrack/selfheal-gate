@@ -117,7 +117,7 @@ def main() -> int:
     if mode == "strict" and not (backend.network_isolated and backend.filesystem_isolated):
         print(
             f"strict needs network+filesystem isolation (bwrap); got {backend.name}. "
-            "Pass --demo explicitly to run the demo without isolation.",
+            "Pass --demo to allow a demo run without isolation.",
             file=sys.stderr,
         )
         return 2

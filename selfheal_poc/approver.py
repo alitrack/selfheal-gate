@@ -93,6 +93,12 @@ class RuleApprover:
         claim = evidence.claim.lower()
         candidate = evidence.candidate_digest
         evidence_digest = evidence.digest()
+        if evidence_digest == "invalid-evidence":
+            return Approval(
+                "deny",
+                "evidence is not canonical (non-finite or non-serializable field)",
+                candidate_digest=candidate,
+            )
 
         hard = HARD.search(added)
         if hard:

@@ -28,7 +28,7 @@ uv venv --python 3.12 .venv
 . .venv/bin/activate
 uv pip install duckdb pytest
 
-python -m pytest -q            # 77 tests
+python -m pytest -q            # 81 tests
 python run_e2e.py              # six gate scenarios; strict (needs bwrap)
 python run_e2e.py --demo       # explicit demo if bwrap is unavailable
 python run_incident_e2e.py     # six incident-router scenarios
@@ -151,7 +151,7 @@ form) to a map (the Clef gateway's form), so the same request works on both.
 | Part | Status |
 |---|---|
 | Bug repro + fix verify | **real** DuckDB runs in a subprocess |
-| Sandbox | **partial**: `bwrap` minimal root (only `/usr`, runtime libs, the repo and the run's `/work` are visible), network+PID+IPC+UTS namespaces, no capabilities, `python -I`, minimal env, rlimits (CPU/FSIZE/NPROC/AS). Strict mode (`sandbox_mode="strict"`, default) **refuses to run** unless bwrap provides both network and filesystem isolation; `--demo` / `SELFHEAL_SANDBOX=none` is an explicit, recorded demo path. No dedicated uid/cgroup yet |
+| Sandbox | **partial**: `bwrap` minimal root (only `/usr`, runtime libs, the repo and the run's `/work` are visible), user+network+PID+IPC+UTS namespaces, no capabilities, `python -I`, minimal env, rlimits (CPU/FSIZE/NPROC/AS). Strict mode (`sandbox_mode="strict"`, default) **refuses to run** unless bwrap provides both network and filesystem isolation; `--demo` / `SELFHEAL_SANDBOX=none` is an explicit, recorded demo path. No dedicated uid/cgroup yet |
 | Fixer | **scripted** patches; a real deployment replaces it with OpenCode/other agent |
 | Gate | **both**: deterministic `RuleJudge` for the contract, optional `LLMJudge` for a real endpoint |
 | Approver | **deterministic** `RuleApprover`; a real deployment uses a frontier model, but the evidence format is the same |
@@ -213,7 +213,7 @@ run_incident_e2e.py           six-scenario incident matrix + optional real Jev
 run_live_incident.py          four real failures against the Mac gateway
 tests/test_e2e.py             14 tests (quote rule, budget, gate scenarios, claim isolation)
 tests/test_incident.py        12 tests (mask, router branches, Jev wire shape)
-tests/test_p0_regressions.py  51 tests (P0/P1 ledger: evidence, gate, budget, incident, sandbox)
+tests/test_p0_regressions.py  55 tests (P0/P1 ledger: evidence, gate, budget, incident, sandbox)
 ```
 
 ## Next steps (not done)

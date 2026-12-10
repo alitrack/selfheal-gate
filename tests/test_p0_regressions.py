@@ -22,7 +22,9 @@ from __future__ import annotations
 import io
 import os
 import socket
+import stat
 import threading
+import types
 import urllib.request
 from dataclasses import asdict, dataclass, replace
 
@@ -303,10 +305,21 @@ def test_bwrap_hides_host_files(tmp_path) -> None:
 
 
 def test_verify_does_not_inherit_parent_stdin(tmp_path) -> None:
-    source = "import sys\nprint(repr(sys.stdin.read()), flush=True)\n"
-    code, tail = run_verify(source, str(tmp_path / "stdin"))
+    read_fd, write_fd = os.pipe()
+    saved = os.dup(0)
+    try:
+        os.write(write_fd, b"PARENT_SECRET")
+        os.close(write_fd)
+        os.dup2(read_fd, 0)
+        os.close(read_fd)
+        source = "import sys\nprint(repr(sys.stdin.read()), flush=True)\n"
+        code, tail = run_verify(source, str(tmp_path / "stdin"))
+    finally:
+        os.dup2(saved, 0)
+        os.close(saved)
     assert code == 0, tail[-500:]
     assert "''" in tail
+    assert "PARENT_SECRET" not in tail
 
 
 # --------------------------------------------------------------------- P1-1
@@ -438,6 +451,28 @@ def test_evidence_digest_covers_check_details() -> None:
     assert good.digest() != changed.digest()
 
 
+def test_approver_denies_non_serializable_drift() -> None:
+    source = "x = 2\n"
+    good = build_evidence(
+        incident="i",
+        repro_exit=1,
+        repro_tail="x",
+        diff="--- a\n+++ b\n-x\n+y\n",
+        checks=_full_checks(),
+        history=[VerifyRun("verify", "v1", 0, "ok", candidate_digest=digest_text(source))],
+        drift=[],
+        claim="Only the column rename.",
+        candidate_source=source,
+        baseline_source="x = 1\n",
+        input_snapshot_id="snap",
+        sandbox_mode="demo",
+    )
+    bad = replace(good, drift_metrics=[object()])
+    approval = RuleApprover().decide(bad)
+    assert approval.verdict == "deny"
+    assert "canonical" in approval.notes
+
+
 def test_digest_file_rejects_symlinks_and_oversize(tmp_path) -> None:
     from selfheal_poc.evidence import digest_file
 
@@ -470,6 +505,17 @@ def test_digest_file_rejects_non_regular_and_read_errors(tmp_path, monkeypatch) 
 
     monkeypatch.setattr(os, "read", boom)
     assert digest_file(real) is None
+
+
+def test_digest_file_caps_read_even_if_fstat_lies(tmp_path, monkeypatch) -> None:
+    from selfheal_poc.evidence import digest_file
+
+    real = tmp_path / "grow.bin"
+    real.write_bytes(b"ab")
+    monkeypatch.setattr(
+        os, "fstat", lambda fd: types.SimpleNamespace(st_mode=stat.S_IFREG, st_size=1)
+    )
+    assert digest_file(real, max_bytes=1) is None
 
 
 def test_unbound_approval_cannot_ship(tmp_path) -> None:
@@ -555,6 +601,12 @@ def test_mask_redacts_sk_escaped_json_and_pem() -> None:
     masked = mask(text)
     for secret in ("abc", "DEF", "sk-proj", "sk-ant", "AKIA", "MIIBVw"):
         assert secret not in masked
+
+
+def test_mask_has_exact_output_for_opaque_secrets() -> None:
+    assert mask("password=hunter2") == "<secret>"
+    assert mask("sk-proj-abcdefghijklmnop") == "<secret>"
+    assert mask("AKIAABCDEFGHIJKLMNOP") == "<secret>"
 
 
 # --------------------------------------------------------------------- I-01
@@ -695,6 +747,36 @@ def test_storm_attach_rolls_back_on_child_failure() -> None:
     storm_row = real.execute("SELECT count(*) FROM incidents WHERE storm = TRUE").fetchone()
     assert event_row is not None and event_row[0] == 0
     assert storm_row is not None and storm_row[0] == 0
+
+
+def test_storm_attach_rolls_back_when_counter_update_fails() -> None:
+    class BoomConnection:
+        def __init__(self, con):
+            self._con = con
+
+        def execute(self, sql, *args, **kwargs):
+            if "UPDATE incidents SET failures = failures + 1" in sql:
+                raise RuntimeError("injected counter failure")
+            return self._con.execute(sql, *args, **kwargs)
+
+        def __getattr__(self, name):
+            return getattr(self._con, name)
+
+    store = IncidentStore()
+    incident, _ = store.storm_attach("orders", "fp1", "m1")
+    assert store.storm_event_count(incident) == 1
+
+    real = store.con
+    store.con = BoomConnection(real)  # type: ignore[assignment]
+    try:
+        with pytest.raises(RuntimeError):
+            store.storm_attach("orders", "fp2", "m2")
+    finally:
+        store.con = real
+
+    assert store.storm_event_count(incident) == 1
+    current = store.get(incident)
+    assert current is not None and current.failures == 1
 
 
 # --------------------------------------------------------------------- I-06

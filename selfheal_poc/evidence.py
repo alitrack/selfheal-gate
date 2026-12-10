@@ -107,7 +107,11 @@ class EvidenceBundle:
 
     def digest(self) -> str:
         """Canonical identity of the complete structured evidence."""
-        return digest_text(json.dumps(asdict(self), sort_keys=True, allow_nan=False))
+        try:
+            payload = json.dumps(asdict(self), sort_keys=True, allow_nan=False)
+        except (TypeError, ValueError):
+            return "invalid-evidence"
+        return digest_text(payload)
 
     def added_lines(self) -> str:
         return added_lines(self.diff)
@@ -191,7 +195,8 @@ def digest_file(path: str | Path, max_bytes: int = 8 << 20) -> Artifact | None:
         hasher = hashlib.sha256()
         size = 0
         while True:
-            chunk = os.read(fd, 1 << 20)
+            remaining = max_bytes - size
+            chunk = os.read(fd, min(1 << 20, remaining + 1))
             if not chunk:
                 break
             size += len(chunk)

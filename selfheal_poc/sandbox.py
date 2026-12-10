@@ -59,6 +59,7 @@ class BwrapSandbox(Sandbox):
     """Minimal root + network namespace + private workdir via bubblewrap."""
 
     repo_root: str = ""
+    bwrap_path: str = ""
     name: str = "bwrap"
     network_isolated: bool = True
     filesystem_isolated: bool = True
@@ -75,15 +76,15 @@ class BwrapSandbox(Sandbox):
             "resource.setrlimit(resource.RLIMIT_NPROC,(256,256)); "
             "os.execv(sys.argv[1], sys.argv[1:])",
         ]
-        return [*_bwrap_args(self.repo_root, workdir), "--", *launcher, *argv]
+        return [*_bwrap_args(self.repo_root, workdir, self.bwrap_path), "--", *launcher, *argv]
 
     def sandbox_workdir(self, host_workdir: str) -> str:
         return "/work"
 
 
-def _bwrap_args(repo_root: str, workdir: str) -> list[str]:
+def _bwrap_args(repo_root: str, workdir: str, bwrap_path: str = "") -> list[str]:
     args = [
-        shutil.which("bwrap") or "bwrap",
+        bwrap_path or shutil.which("bwrap") or "bwrap",
         "--die-with-parent",
         "--new-session",
         "--unshare-user",
@@ -144,12 +145,12 @@ def _probe(argv: list[str]) -> bool:
     return completed.returncode == 0
 
 
-def _probe_bwrap(repo_root: str) -> bool:
-    if not shutil.which("bwrap"):
+def _probe_bwrap(repo_root: str, bwrap_path: str) -> bool:
+    if not bwrap_path:
         return False
     work = tempfile.mkdtemp(prefix="selfheal-bwrap-probe-")
     try:
-        return _probe(BwrapSandbox(repo_root=repo_root).wrap(["/bin/true"], work))
+        return _probe(BwrapSandbox(repo_root=repo_root, bwrap_path=bwrap_path).wrap(["/bin/true"], work))
     finally:
         shutil.rmtree(work, ignore_errors=True)
 
@@ -161,11 +162,13 @@ def _repo_root() -> str:
 def detect() -> Sandbox:
     forced = os.environ.get("SELFHEAL_SANDBOX", "").strip().lower()
     repo = _repo_root()
+    found = shutil.which("bwrap")
+    bwrap_path = os.path.abspath(found) if found else ""
     if forced == "none":
         return NoSandbox()
     if forced == "bwrap":
-        if _probe_bwrap(repo):
-            return BwrapSandbox(repo_root=repo)
+        if _probe_bwrap(repo, bwrap_path):
+            return BwrapSandbox(repo_root=repo, bwrap_path=bwrap_path)
         raise SandboxUnavailable("SELFHEAL_SANDBOX=bwrap but bwrap cannot run here")
     if forced == "unshare":
         if shutil.which("unshare") and _probe(["unshare", "--net", "--map-root-user", "--", "true"]):
@@ -173,8 +176,8 @@ def detect() -> Sandbox:
         raise SandboxUnavailable("SELFHEAL_SANDBOX=unshare but unshare cannot run here")
     if forced:
         raise SandboxUnavailable(f"unknown SELFHEAL_SANDBOX={forced!r}")
-    if _probe_bwrap(repo):
-        return BwrapSandbox(repo_root=repo)
+    if _probe_bwrap(repo, bwrap_path):
+        return BwrapSandbox(repo_root=repo, bwrap_path=bwrap_path)
     if shutil.which("unshare") and _probe(["unshare", "--net", "--map-root-user", "--", "true"]):
         return UnshareNetSandbox()
     return NoSandbox()

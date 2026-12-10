@@ -245,6 +245,34 @@ Residual: dedicated uid/cgroup, multi-process concurrent storm/alias/budget
 writers, a strict CI job on a runner that allows user namespaces, and a real
 SQL parser.
 
+## Update — fourth review hardening
+
+The fourth review of `076d65c` returned NO-GO with no P0 and four P1s: the
+digest read could over-read up to 1 MiB before rejecting; non-serializable/
+non-finite drift raised instead of denying; the storm counter-update rollback
+had no fault-injection test; the bwrap path was re-resolved at each execution.
+
+Fixed:
+
+- `digest_file` reads `min(1 MiB, remaining + 1)` per chunk, so it never reads
+  past the cap; a fake-`fstat` growth test proves the read-time cap.
+- `EvidenceBundle.digest()` returns `invalid-evidence` on non-finite or
+  non-serializable fields; the approver denies with a canonical-evidence note
+  instead of raising.
+- A counter-update fault injection proves the storm child insert and counter
+  update roll back together; the stdin test now pipes `PARENT_SECRET` into fd 0
+  and proves the candidate reads an empty `/dev/null`.
+- bwrap resolves the absolute binary once at detection and passes it through;
+  `--unshare-user` is explicit; the sequence is created inside the migration
+  transaction; the verify log tail reads the full 8 MB window.
+- Secret tests assert exact opaque outputs for `password=...`, `sk-proj-...`
+  and `AKIA...`.
+
+Result: **81 passed** (strict bwrap); explicit demo: **79 passed, 2 skipped**.
+Residual: dedicated uid/cgroup, multi-process concurrent storm/alias/budget
+writers, a strict CI job on a runner that allows user namespaces, and a real
+SQL parser.
+
 ## Caveats
 
 - The live gateway is the author's Mac decision gateway (Clef-flash); it is
