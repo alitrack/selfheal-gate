@@ -28,7 +28,7 @@ uv venv --python 3.12 .venv
 . .venv/bin/activate
 uv pip install duckdb pytest
 
-python -m pytest -q            # 26 tests
+python -m pytest -q            # 46 tests
 python run_e2e.py              # six gate scenarios, exit 0 if all pass
 python run_incident_e2e.py     # six incident-router scenarios
 
@@ -209,6 +209,7 @@ run_incident_e2e.py           six-scenario incident matrix + optional real Jev
 run_live_incident.py          four real failures against the Mac gateway
 tests/test_e2e.py             14 tests (quote rule, budget, gate scenarios, claim isolation)
 tests/test_incident.py        12 tests (mask, router branches, Jev wire shape)
+tests/test_p0_regressions.py  20 tests (P0 ledger: evidence, gate, budget, incident)
 ```
 
 ## Next steps (not done)
