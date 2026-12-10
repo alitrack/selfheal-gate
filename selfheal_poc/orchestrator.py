@@ -88,11 +88,12 @@ def run_scenario(
     approver=None,
     workroot: str | None = None,
     sandbox_mode: str = "strict",
+    ledger: Ledger | None = None,
 ) -> ScenarioResult:
     if sandbox_mode not in ("strict", "demo", "auto"):
         raise ValueError(f"invalid sandbox_mode {sandbox_mode!r}")
     caps = caps or Caps(per_action=0.05, per_incident=1.0, per_day=5.0)
-    ledger = Ledger()
+    ledger = ledger or Ledger()
     budget = Budget(ledger, caps)
     gate = Gate(judge, budget, ledger, name, cost_per_call=gate_cost)
     approver = approver or RuleApprover()

@@ -57,7 +57,8 @@ python run_e2e.py --llm
 - `budget.py` keeps the spend ledger in **DuckDB** (the same engine as the
   pipeline), and every cap is a sum over rows — never a stored copy. Each
   model call reserves before it runs and settles after; a failed call is
-  booked `unknown` with the reserved amount still counted.
+  booked `unknown` with the reserved amount still counted. `run_scenario`
+  accepts an injected ledger, so scenarios can share one daily total.
 - `gate.py` implements the quote rule from the source (`quoted()`), one
   re-judge, then a fail-closed outage; 3 blocks in a row or 5 in one fix
   escalate.

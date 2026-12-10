@@ -7,8 +7,8 @@
 
 ## How to use this ledger
 
-1. Pick one batch. Run `python -m pytest -q`: after Batch 4 the baseline is
-   **44 passed, 2 xfailed** (Phase 0 was 26/20).
+1. Pick one batch. Run `python -m pytest -q`: after Batch 5 the baseline is
+   **46 passed, 0 xfailed** (Phase 0 was 26/20).
 2. Implement the smallest fix. The batch's tests must flip from `xfail` to
    `XPASS`.
 3. Remove the corresponding `xfail` markers in the same commit. `strict=True`
@@ -93,6 +93,13 @@ Acceptance: 429 and 404 never share an incident; a merged fingerprint repeats
 without a model call; a resolved incident never absorbs a new failure silently.
 
 ### Batch 5 — shared budget (B-02/B-03)
+
+**Status: in-process atomic reserve + file-backed reuse done; multi-process
+writers/rollover open.** `Budget.reserve` holds the ledger lock across
+check+insert; `run_scenario` takes an injected `Ledger`; B-03 closes and
+reopens a file-backed ledger between two scenarios. DuckDB remains
+single-writer, so concurrent multi-process writers and an explicit UTC-midnight
+attribution test are still open.
 
 | ID | Current | Target | Test | Minimal fix |
 |---|---|---|---|---|

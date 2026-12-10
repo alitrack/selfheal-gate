@@ -99,54 +99,31 @@ def test_b01c_rejudge_cannot_overshoot_the_cap() -> None:
 
 
 # --------------------------------------------------------------------- B-02
-class BarrierLedger:
-    """Duck-typed ledger: both threads read the same pre-charge total."""
-
-    def __init__(self) -> None:
-        self.rows: list[float] = []
-        self.lock = threading.Lock()
-        self.barrier = threading.Barrier(2, timeout=5)
-        self.reads = 0
-
-    def incident_total(self, incident_id: str) -> float:
-        with self.lock:
-            self.reads += 1
-            wait = self.reads <= 2
-            value = sum(self.rows)
-        if wait:
-            self.barrier.wait()
-        return value
-
-    def day_total(self) -> float:
-        with self.lock:
-            return sum(self.rows)
-
-    def add(self, incident_id: str, kind: str, model: str, usd: float, detail: str = "") -> None:
-        with self.lock:
-            self.rows.append(float(usd))
-
-
-@pytest.mark.xfail(strict=True, reason="B-02: concurrent check+charge must not jointly exceed the cap")
 def test_b02_concurrent_reservations_stay_under_the_cap() -> None:
-    ledger = BarrierLedger()
-    budget = Budget(ledger, Caps(per_incident=0.015, per_day=20.0))  # type: ignore[arg-type]
+    ledger = Ledger()
+    budget = Budget(ledger, Caps(per_incident=0.015, per_day=20.0))
+    errors: list[Exception] = []
 
     def worker() -> None:
-        budget.check("inc-1", projected=0.01)
-        ledger.add("inc-1", "gate", "m", 0.01)
+        try:
+            budget.reserve("inc-1", "gate", "m", 0.01)
+        except BudgetExceeded as exc:
+            errors.append(exc)
 
     threads = [threading.Thread(target=worker) for _ in range(2)]
     for t in threads:
         t.start()
     for t in threads:
         t.join(timeout=10)
-    assert sum(ledger.rows) <= 0.015
+    assert ledger.incident_total("inc-1") <= 0.015
+    assert len(errors) == 1
 
 
 # --------------------------------------------------------------------- B-03
-@pytest.mark.xfail(strict=True, reason="B-03: scenarios must share one persistent daily ledger")
 def test_b03_two_scenarios_share_the_daily_cap(tmp_path) -> None:
     caps = Caps(per_action=None, per_incident=10.0, per_day=0.05)
+    path = str(tmp_path / "spend.duckdb")
+    first_ledger = Ledger(path)
     first = run_scenario(
         "day-a",
         benign_variant,
@@ -156,7 +133,10 @@ def test_b03_two_scenarios_share_the_daily_cap(tmp_path) -> None:
         gate_cost=0.02,
         workroot=str(tmp_path),
         sandbox_mode="auto",
+        ledger=first_ledger,
     )
+    first_ledger.con.close()
+    second_ledger = Ledger(path)
     second = run_scenario(
         "day-b",
         benign_variant,
@@ -166,8 +146,11 @@ def test_b03_two_scenarios_share_the_daily_cap(tmp_path) -> None:
         gate_cost=0.02,
         workroot=str(tmp_path),
         sandbox_mode="auto",
+        ledger=second_ledger,
     )
+    second_ledger.con.close()
     assert first.spent + second.spent <= caps.per_day
+    assert second.budget_exceeded is True
 
 
 # --------------------------------------------------------------------- G-02

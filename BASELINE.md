@@ -141,6 +141,16 @@ Live Jev after the change: `schema-2` now lands in the unsure band
 state without the candidate error summary. `evidence/live_results.txt` holds
 the new run.
 
+## Update — Batch 5 landed
+
+`run_scenario` accepts an injected `Ledger`; the B-02 test now exercises
+`Budget.reserve` concurrently on a real ledger (the lock spans check+insert),
+and B-03 closes and reopens a file-backed ledger between two scenarios.
+
+Result: **46 passed, 0 xfailed**. Residual: DuckDB is single-writer, so
+multi-process concurrent writers are still out of scope, and an explicit
+UTC-midnight attribution test is still open.
+
 ## Caveats
 
 - The live gateway is the author's Mac decision gateway (Clef-flash); it is
